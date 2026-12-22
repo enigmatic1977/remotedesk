@@ -1,0 +1,12 @@
+#include "UsbDriverIds.h"
+
+IDR_DRV_UDE_SYS     RCDATA "drivers/usbip2_ude.sys"
+IDR_DRV_UDE_INF     RCDATA "drivers/usbip2_ude.inf"
+IDR_DRV_UDE_CAT     RCDATA "drivers/usbip2_ude.cat"
+IDR_DRV_FLT_SYS     RCDATA "drivers/usbip2_filter.sys"
+IDR_DRV_FLT_INF     RCDATA "drivers/usbip2_filter.inf"
+IDR_DRV_FLT_CAT     RCDATA "drivers/usbip2_filter.cat"
+IDR_DRV_VBOX_SYS    RCDATA "drivers/VBoxUSB.sys"
+IDR_DRV_VBOXMON_SYS RCDATA "drivers/VBoxUSBMon.sys"
+IDR_DRV_VBOX_INF    RCDATA "drivers/VBoxUSB.inf"
+IDR_DRV_VBOX_CAT    RCDATA "drivers/VBoxUSB.cat"

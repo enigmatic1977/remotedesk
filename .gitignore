@@ -1,0 +1,19 @@
+# Build outputs
+bin$/
+*.exe
+*.o
+*.obj
+*.res
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Scratch / temporary notes
+claude/
+*.zip
+*.log
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db

@@ -1,0 +1,14 @@
+[Unit]
+Description=RemoteDesk Signaling & Relay Server
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/remotedesk
+ExecStart=/usr/bin/python3 /opt/remotedesk/server.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
