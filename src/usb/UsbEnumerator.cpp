@@ -169,6 +169,13 @@ std::vector<UsbDeviceInfo> UsbEnumerator::EnumerateExternal() {
                     auto vit = g_nameByVidPid.find(vpKey);
                     if (vit != g_nameByVidPid.end() && !vit->second.empty()) {
                         name = vit->second;
+                    } else if (vid == 0x1782 && pid == 0x4D00) {
+                        // Captured before Windows ever showed it under its own name
+                        name = L"SPRD U2S Diag";
+                    } else if (vid != 0x80EE) {
+                        wchar_t fb[64]{};
+                        _snwprintf_s(fb, _countof(fb), _TRUNCATE, L"USB Device (%04X:%04X)", vid, pid);
+                        name = fb;
                     }
                 }
             } else {

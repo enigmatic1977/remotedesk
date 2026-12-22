@@ -164,6 +164,9 @@ constexpr DWORD IOCTL_VBOXUSB_RELEASE_DEVICE =
     (FILE_DEVICE_UNKNOWN << 16) | (FILE_WRITE_ACCESS << 14) | (0x60c << 2) | METHOD_BUFFERED;
 constexpr DWORD IOCTL_VBOXUSB_CLEAR_ENDPOINT =
     (FILE_DEVICE_UNKNOWN << 16) | (FILE_WRITE_ACCESS << 14) | (0x60e << 2) | METHOD_BUFFERED;
+// Aborts all pending URBs of one pipe. VBoxUSB has no cancel routine, so CancelIoEx() is not enough.
+constexpr DWORD IOCTL_VBOXUSB_ABORT_ENDPOINT =
+    (FILE_DEVICE_UNKNOWN << 16) | (FILE_WRITE_ACCESS << 14) | (0x610 << 2) | METHOD_BUFFERED;
 
 #pragma pack(push, 4)
 struct VBoxUsbFilterField {

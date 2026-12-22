@@ -904,6 +904,12 @@ bool UsbHostBridge::DetachDevice(const std::wstring& instanceId, bool keepFilter
     }
     DWORD bytesRet = 0;
     if (devObj->hDev != INVALID_HANDLE_VALUE) CancelIoEx(devObj->hDev, nullptr);
+    std::vector<uint32_t> pending;
+    {
+        std::lock_guard<std::mutex> ql(devObj->qMutex);
+        for (auto& kv : devObj->inflight) pending.push_back(kv.first);
+    }
+    for (uint32_t seq : pending) AbortRunningUrb(devObj.get(), seq); // otherwise join() can hang
     for (auto& q : queues) {
         if (q->th.joinable()) q->th.join();
     }
@@ -1206,6 +1212,7 @@ void UsbHostBridge::EpWorker(ExportedDevice* devObj, EpQueue* q) {
 void UsbHostBridge::ExecuteUrb(ExportedDevice* devObj, const std::shared_ptr<UrbCtx>& ctx) {
     const UsbIpProto::UsbIpHeader& hdr = ctx->hdr;
     const uint32_t seq = ntohl(hdr.base.seqnum);
+    ctx->running.store(true); // must be set before 'unlinked' is checked
 
     auto finish = [&](bool send, int32_t status, int32_t actualLen, const std::vector<uint8_t>& payload) {
         bool wasUnlinked;
@@ -1403,6 +1410,42 @@ void UsbHostBridge::ExecuteUrb(ExportedDevice* devObj, const std::shared_ptr<Urb
     finish(true, status, actualLen, inPayload);
 }
 
+// Removes a running URB from the physical device. Without this a cancelled bulk IN stays
+// pending inside VBoxUSB, blocks its endpoint queue and swallows the phone's next reply.
+// Holding qMutex guarantees the worker cannot move on to the next URB while we abort.
+// The loop covers the window between "picked up" and "submitted to the driver".
+void UsbHostBridge::AbortRunningUrb(ExportedDevice* devObj, uint32_t seq) {
+    const ULONGLONG start = GetTickCount64();
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> ql(devObj->qMutex);
+            auto it = devObj->inflight.find(seq);
+            if (it == devObj->inflight.end() || !it->second->running.load()) return;
+            if (devObj->hDev == INVALID_HANDLE_VALUE) return;
+
+            const UsbIpProto::UsbIpHeader& h = it->second->hdr;
+            const uint8_t addr = static_cast<uint8_t>(ntohl(h.base.ep) & 0x0F);
+            if (addr == 0) {
+                OVERLAPPED* ov = it->second->curOv.load();
+                if (ov) CancelIoEx(devObj->hDev, ov);
+                return; // the control pipe cannot be aborted
+            }
+            UsbIpProto::VBoxUsbSupClearEndpoint ep{
+                static_cast<uint8_t>(addr | (ntohl(h.base.direction) == 1 ? 0x80 : 0)) };
+            if (!OverlappedIoctl(devObj->hDev, UsbIpProto::IOCTL_VBOXUSB_ABORT_ENDPOINT,
+                                 &ep, sizeof(ep), nullptr, 0)) {
+                UsbLog("Host ABORT_ENDPOINT(%02x) failed err=%lu", (unsigned)ep.bEndpoint, GetLastError());
+                return;
+            }
+        }
+        if (GetTickCount64() - start > 500) {
+            UsbLog("Host URB seq=%u still pending after abort", seq);
+            return;
+        }
+        Sleep(1);
+    }
+}
+
 void UsbHostBridge::HandleCmdUnlink(ExportedDevice* devObj, const UsbIpProto::UsbIpHeader& hdr) {
     uint32_t target = ntohl(hdr.u.cmd_unlink.seqnum);
     bool found = false;
@@ -1411,11 +1454,10 @@ void UsbHostBridge::HandleCmdUnlink(ExportedDevice* devObj, const UsbIpProto::Us
         auto it = devObj->inflight.find(target);
         if (it != devObj->inflight.end()) {
             it->second->unlinked.store(true);
-            OVERLAPPED* ov = it->second->curOv.load();
-            if (ov && devObj->hDev != INVALID_HANDLE_VALUE) CancelIoEx(devObj->hDev, ov);
             found = true;
         }
     }
+    if (found) AbortRunningUrb(devObj, target);
 
     UsbLog("Host UNLINK target=%u found=%d", target, found ? 1 : 0);
 

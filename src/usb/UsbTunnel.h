@@ -123,6 +123,7 @@ private:
         UsbIpProto::UsbIpHeader hdr{};
         std::vector<uint8_t> out;
         std::atomic<bool> unlinked{ false };
+        std::atomic<bool> running{ false };   // the worker has picked it up
         std::atomic<OVERLAPPED*> curOv{ nullptr };
     };
 
@@ -177,6 +178,7 @@ private:
     void ProcessStream(ExportedDevice* devObj);
     void HandleOpReqImport(ExportedDevice* devObj, const UsbIpProto::OpReqImport& req);
     void HandleCmdSubmit(ExportedDevice* devObj, const UsbIpProto::UsbIpHeader& hdr, const uint8_t* outData, size_t outLen);
+    void AbortRunningUrb(ExportedDevice* devObj, uint32_t seq);
     void HandleCmdUnlink(ExportedDevice* devObj, const UsbIpProto::UsbIpHeader& hdr);
     void EpWorker(ExportedDevice* devObj, EpQueue* q);
     void ExecuteUrb(ExportedDevice* devObj, const std::shared_ptr<UrbCtx>& ctx);
