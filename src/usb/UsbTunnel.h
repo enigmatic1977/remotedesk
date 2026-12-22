@@ -158,6 +158,7 @@ private:
         std::atomic<int> consecutiveGone{ 0 };
         std::atomic<bool> diagLogged{ false };
         std::atomic<int> traceCount{ 0 };   // limits the per-URB trace log
+        std::atomic<int> submitTrace{ 0 };
 
         std::mutex qMutex;                  // guards queues + inflight
         std::map<uint32_t, std::shared_ptr<EpQueue>> queues;

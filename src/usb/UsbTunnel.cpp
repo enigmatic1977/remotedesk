@@ -21,14 +21,17 @@ void UsbLog(const char* fmt, ...) {
     vsnprintf(msg, sizeof(msg) - 1, fmt, ap);
     va_end(ap);
 
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char stamp[32]{};
+    snprintf(stamp, sizeof(stamp), "[%02d:%02d:%02d.%03d] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+
     wchar_t tmp[MAX_PATH]{};
     GetTempPathW(MAX_PATH, tmp);
     std::wstring path = std::wstring(tmp) + L"RemoteDesk_usb.log";
     FILE* f = _wfopen(path.c_str(), L"a");
     if (f) {
-        SYSTEMTIME st{};
-        GetLocalTime(&st);
-        fprintf(f, "[%02d:%02d:%02d.%03d] %s\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, msg);
+        fprintf(f, "%s%s\n", stamp, msg);
         fclose(f);
     }
 
@@ -37,7 +40,7 @@ void UsbLog(const char* fmt, ...) {
         std::lock_guard<std::mutex> lk(g_usbLogCbMutex);
         cb = g_usbLogCb;
     }
-    if (cb) cb(std::string(msg));
+    if (cb) cb(std::string(stamp) + msg);
 }
 
 // VBoxUSB device interface GUID: {00873FDF-CAFE-80EE-AA5E-00C04FB1720B}
@@ -1162,6 +1165,11 @@ void UsbHostBridge::HandleCmdSubmit(ExportedDevice* devObj, const UsbIpProto::Us
     uint32_t key = (ep == 0) ? 0u : (ep | (dir == 1 ? 0x100u : 0u));
     uint32_t seq = ntohl(hdr.base.seqnum);
 
+    if (ep != 0 && devObj->submitTrace.fetch_add(1) < 400) {
+        UsbLog("Host SUBMIT seq=%u ep%u %s xfer=%d out=%zu", seq, (unsigned)ep, dir == 1 ? "IN" : "OUT",
+               (int)ntohl(static_cast<uint32_t>(hdr.u.cmd_submit.transfer_buffer_length)), outLen);
+    }
+
     std::shared_ptr<EpQueue> q;
     {
         std::lock_guard<std::mutex> ql(devObj->qMutex);
@@ -1381,13 +1389,14 @@ void UsbHostBridge::ExecuteUrb(ExportedDevice* devObj, const std::shared_ptr<Urb
         return;
     }
 
-    if (!ctx->unlinked.load() && devObj->traceCount.fetch_add(1) < 400) {
+    if (devObj->traceCount.fetch_add(1) < 400) {
+        const char* tag = ctx->unlinked.load() ? " [unlinked]" : "";
         if (ep == 0) {
-            UsbLog("Host URB ep0 %02x %02x %04x %04x xfer=%d -> status=%d actual=%d",
-                   trBm, trBr, trWv, trWi, xferLen, status, actualLen);
+            UsbLog("Host URB ep0 %02x %02x %04x %04x xfer=%d -> status=%d actual=%d%s",
+                   trBm, trBr, trWv, trWi, xferLen, status, actualLen, tag);
         } else {
-            UsbLog("Host URB ep%u %s xfer=%d -> status=%d actual=%d", (unsigned)ep,
-                   dir == 1 ? "IN" : "OUT", xferLen, status, actualLen);
+            UsbLog("Host URB ep%u %s xfer=%d -> status=%d actual=%d%s", (unsigned)ep,
+                   dir == 1 ? "IN" : "OUT", xferLen, status, actualLen, tag);
         }
     }
 
@@ -1407,6 +1416,8 @@ void UsbHostBridge::HandleCmdUnlink(ExportedDevice* devObj, const UsbIpProto::Us
             found = true;
         }
     }
+
+    UsbLog("Host UNLINK target=%u found=%d", target, found ? 1 : 0);
 
     UsbIpProto::UsbIpHeader ret{};
     ret.base.command = htonl(UsbIpProto::RET_UNLINK);
