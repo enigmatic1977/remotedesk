@@ -157,6 +157,7 @@ private:
         std::unordered_map<uint16_t, std::vector<uint8_t>> cachedStrings;
         std::atomic<int> consecutiveGone{ 0 };
         std::atomic<bool> diagLogged{ false };
+        std::atomic<int> traceCount{ 0 };   // limits the per-URB trace log
 
         std::mutex qMutex;                  // guards queues + inflight
         std::map<uint32_t, std::shared_ptr<EpQueue>> queues;

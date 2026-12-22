@@ -1225,6 +1225,8 @@ void UsbHostBridge::ExecuteUrb(ExportedDevice* devObj, const std::shared_ptr<Urb
     int32_t status = 0;
     int32_t actualLen = 0;
     std::vector<uint8_t> inPayload;
+    uint8_t trBm = 0, trBr = 0;
+    uint16_t trWv = 0, trWi = 0;
 
     if (xferLen > kMaxTransfer) {
         finish(true, kEOVERFLOW, 0, {});
@@ -1237,6 +1239,7 @@ void UsbHostBridge::ExecuteUrb(ExportedDevice* devObj, const std::shared_ptr<Urb
         uint8_t bReq = setup[1];
         uint16_t wVal = static_cast<uint16_t>(setup[2] | (setup[3] << 8));
         uint16_t wIdx = static_cast<uint16_t>(setup[4] | (setup[5] << 8));
+        trBm = bmReq; trBr = bReq; trWv = wVal; trWi = wIdx;
 
         if (bmReq == 0x00 && bReq == 0x09) {
             UsbIpProto::VBoxUsbSupSetConfig sc{ static_cast<uint8_t>(wVal & 0xFF) };
@@ -1350,6 +1353,10 @@ void UsbHostBridge::ExecuteUrb(ExportedDevice* devObj, const std::shared_ptr<Urb
                 if (req == 0) break;
             } else {
                 DWORD werr = GetLastError();
+                if (!devObj->closing.load() && !ctx->unlinked.load()) {
+                    UsbLog("Host BULK ep%u %s req=%zu fail ioOk=%d urbErr=%u winErr=%lu", (unsigned)addr, in ? "IN" : "OUT",
+                           req, ioOk ? 1 : 0, (unsigned)urb.error, werr);
+                }
                 if (!ioOk && !devObj->closing.load() && !ctx->unlinked.load() &&
                     (IsDeviceGoneError(werr) || (werr == ERROR_BAD_COMMAND && devObj->consecutiveGone.fetch_add(1) + 1 >= 2))) {
                     deviceGone = true;
@@ -1372,6 +1379,16 @@ void UsbHostBridge::ExecuteUrb(ExportedDevice* devObj, const std::shared_ptr<Urb
             }
         }).detach();
         return;
+    }
+
+    if (!ctx->unlinked.load() && devObj->traceCount.fetch_add(1) < 400) {
+        if (ep == 0) {
+            UsbLog("Host URB ep0 %02x %02x %04x %04x xfer=%d -> status=%d actual=%d",
+                   trBm, trBr, trWv, trWi, xferLen, status, actualLen);
+        } else {
+            UsbLog("Host URB ep%u %s xfer=%d -> status=%d actual=%d", (unsigned)ep,
+                   dir == 1 ? "IN" : "OUT", xferLen, status, actualLen);
+        }
     }
 
     finish(true, status, actualLen, inPayload);
