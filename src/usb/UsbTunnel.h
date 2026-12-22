@@ -108,7 +108,8 @@ public:
     static bool IsFilterDriverAvailable();
 
     void SetDeviceLostCallback(DeviceLostFn cb) { m_onDeviceLost = std::move(cb); }
-    void ArmFilter(uint16_t vid, uint16_t pid);
+    // runNow=false: only capture devices plugged in from now on (do not re-enumerate one that is already present)
+    void ArmFilter(uint16_t vid, uint16_t pid, bool runNow = true);
     UsbTunnelError AttachDevice(const UsbDeviceInfo& dev, SendUrbFn sendUrb);
     bool DetachDevice(const std::wstring& instanceId, bool keepFilter = false);
     void DetachAll();

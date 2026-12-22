@@ -1721,6 +1721,13 @@ void ServerClient::WorkerLoop() {
                                 std::thread([this, instW]() {
                                     m_usbHost.DetachDevice(instW);
                                     if (!m_running.load()) return;
+                                    bool stillHosting = false;
+                                    {
+                                        std::lock_guard<std::mutex> lock(m_mutex);
+                                        stillHosting = !m_hostViewerId.empty();
+                                    }
+                                    // DetachDevice(keepFilter=false) removed the capture filter: arm it again for the next plug
+                                    if (stillHosting) m_usbHost.ArmFilter(0x1782, 0x4D00, false);
                                     std::lock_guard<std::mutex> lock(m_mutex);
                                     m_pendingHostUsbRefresh = true;
                                 }).detach();

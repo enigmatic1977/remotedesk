@@ -570,7 +570,7 @@ void UsbHostBridge::SyncArmedFiltersLocked() {
     UsbEnumerator::SetArmedFilters(std::move(keys));
 }
 
-void UsbHostBridge::ArmFilter(uint16_t vid, uint16_t pid) {
+void UsbHostBridge::ArmFilter(uint16_t vid, uint16_t pid, bool runNow) {
     if (!UsbDriverInstaller::EnsureHostVBoxInstalled()) return;
     uint32_t vpKey = (static_cast<uint32_t>(vid) << 16) | static_cast<uint32_t>(pid);
     {
@@ -603,7 +603,9 @@ void UsbHostBridge::ArmFilter(uint16_t vid, uint16_t pid) {
         return;
     }
 
-    DeviceIoControl(hMon, UsbIpProto::IOCTL_VBOXMON_RUN_FILTERS, nullptr, 0, nullptr, 0, &bytesRet, nullptr);
+    if (runNow) {
+        DeviceIoControl(hMon, UsbIpProto::IOCTL_VBOXMON_RUN_FILTERS, nullptr, 0, nullptr, 0, &bytesRet, nullptr);
+    }
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_persistentFilters.count(vpKey)) {
@@ -1280,6 +1282,8 @@ void UsbHostBridge::ExecuteUrb(ExportedDevice* devObj, const std::shared_ptr<Urb
                 actualLen = static_cast<int32_t>(data.size());
                 if (in) inPayload = std::move(data);
             } else {
+                // CDC SET_CONTROL_LINE_STATE is meaningless for the Unisoc BROM; a 22 here must not abort the session
+                const bool ackLocal = (bmReq == 0x21 && bReq == 0x22 && werr == ERROR_BAD_COMMAND);
                 if (!devObj->closing.load() && !ctx->unlinked.load()) {
                     UsbLog("Host EP0 SEND_URB fail urbErr=%u winErr=%lu bmReq=%02x bReq=%02x wVal=%04x wIdx=%04x len=%d",
                            urbErr, werr, bmReq, bReq, wVal, wIdx, xferLen);
@@ -1297,13 +1301,15 @@ void UsbHostBridge::ExecuteUrb(ExportedDevice* devObj, const std::shared_ptr<Urb
                                (unsigned long)cr, (unsigned long)dnStat, (unsigned long)dnProb, pOk ? 1 : 0, pUrb, pWin);
                     }
                     bool isStringDesc = (bmReq == 0x80 && bReq == 0x06 && (wVal & 0xFF00) == 0x0300);
-                    if (IsDeviceGoneError(werr) || (!isStringDesc && werr == ERROR_BAD_COMMAND)) {
+                    if (ackLocal) {
+                        UsbLog("Host EP0 SET_CONTROL_LINE_STATE acknowledged locally");
+                    } else if (IsDeviceGoneError(werr) || (!isStringDesc && werr == ERROR_BAD_COMMAND)) {
                         if (devObj->consecutiveGone.fetch_add(1) + 1 >= 2) {
                             deviceGone = true;
                         }
                     }
                 }
-                status = kEPIPE;
+                status = ackLocal ? 0 : kEPIPE;
             }
         }
     } else {
