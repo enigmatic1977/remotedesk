@@ -7,6 +7,7 @@
 #include "ServerClient.h"
 #include "../core/ConnectionHistory.h"
 #include "../media/ScreenCapture.h"
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <vector>
@@ -2047,7 +2048,13 @@ void ServerClient::WorkerLoop() {
             static const int kMaxWidth[4]      = { 800, 1024, 1280, 0 };
             static const int kIntervalMs[4]    = { 110, 70, 55, 45 };
             int ql = (hostQualityLevel >= 0 && hostQualityLevel <= 3) ? hostQualityLevel : 1;
-            if (hostMode && std::chrono::duration_cast<std::chrono::milliseconds>(now - lastFrameSent).count() >= kIntervalMs[ql]) {
+            // Screen capture + JPEG encoding run in this same thread that relays USB URBs. While a USB device is
+            // tunnelled every capture stalls the URB round trip (observed ~300 ms per control transfer), which makes
+            // timing sensitive tools (Unisoc diag) time out. So throttle the video to ~1 fps during USB sessions.
+            static constexpr long long kUsbFrameIntervalMs = 1000;
+            const long long frameIntervalMs = usbBusy ? (std::max)(static_cast<long long>(kIntervalMs[ql]), kUsbFrameIntervalMs)
+                                                      : static_cast<long long>(kIntervalMs[ql]);
+            if (hostMode && std::chrono::duration_cast<std::chrono::milliseconds>(now - lastFrameSent).count() >= frameIntervalMs) {
                 lastFrameSent = now;
                 std::vector<BYTE> jpeg;
                 if (ScreenCapture::CaptureJpeg(jpeg, kJpegQuality[ql], kMaxWidth[ql])) {
