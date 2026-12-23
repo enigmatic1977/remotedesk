@@ -416,7 +416,11 @@ void UsbViewerBridge::PushUrbResponse(uint32_t tag, const std::vector<uint8_t>& 
     SOCKET cs = target->clientSock.load();
     if (cs == INVALID_SOCKET) return;
     if (!target->earlyAck) {
-        SendAllTcp(cs, packet.data(), packet.size());
+        const bool sent = SendAllTcp(cs, packet.data(), packet.size());
+        if ((packet.size() >= 1024 && target->rxTrace < 200) || !sent) {
+            ++target->rxTrace;
+            UsbLog("Viewer RX chunk=%zu toDriver=%d", packet.size(), sent ? 1 : 0);
+        }
         return;
     }
     std::vector<uint8_t> toDriver;

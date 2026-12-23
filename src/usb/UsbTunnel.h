@@ -80,6 +80,7 @@ private:
         std::atomic<SOCKET> listenSock{ INVALID_SOCKET };
         std::atomic<SOCKET> clientSock{ INVALID_SOCKET };
         std::mutex sendMutex;
+        int rxTrace = 0;            // guarded by sendMutex
         bool earlyAck = false;      // Spreadtrum/Unisoc only
         UsbEarlyAck ack;            // guarded by sendMutex
         std::atomic<bool> running{ false };

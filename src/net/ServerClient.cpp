@@ -745,6 +745,8 @@ void ServerClient::RequestUsbDetach(const std::wstring& instanceId) {
             }
         }
         m_pendingFileCtrl.push_back(UsbInstMsg("__RD_USB_DETACH__:", instanceId));
+        m_userDetached.emplace_back(instanceId, GetTickCount64());
+        if (m_userDetached.size() > 16) m_userDetached.erase(m_userDetached.begin());
     }
     if (m_notifyHwnd && IsWindow(m_notifyHwnd)) {
         PostMessageW(m_notifyHwnd, WM_USB_DEVICES, 0, 0);
@@ -1259,6 +1261,17 @@ void ServerClient::WorkerLoop() {
                         }
                         if (!exists) devs.push_back(ed);
                     }
+                    // A captured phone is enumerated again as the VirtualBox devnode: drop that twin
+                    for (const auto& ed : exported) {
+                        for (auto it = devs.begin(); it != devs.end(); ++it) {
+                            if (it->vid == ed.vid && it->pid == ed.pid &&
+                                _wcsicmp(it->instanceId.c_str(), ed.instanceId.c_str()) != 0 &&
+                                (it->preArmed || _wcsicmp(it->service.c_str(), L"VBoxUSB") == 0)) {
+                                devs.erase(it);
+                                break;
+                            }
+                        }
+                    }
                     std::string payload = "__RD_USB_LIST__:";
                     for (size_t di = 0; di < devs.size(); ++di) {
                         const auto& d = devs[di];
@@ -1657,6 +1670,21 @@ void ServerClient::WorkerLoop() {
                                     for (const auto& p : parsed) m_initialUsbIds.push_back(p.instanceId);
                                     m_initialUsbCaptured = true;
                                 }
+                                // Forget devices that went away, so that a replug / reboot counts as newly plugged
+                                for (auto it = m_initialUsbIds.begin(); it != m_initialUsbIds.end(); ) {
+                                    bool present = false;
+                                    for (const auto& p : parsed) {
+                                        if (_wcsicmp(it->c_str(), p.instanceId.c_str()) == 0) { present = true; break; }
+                                    }
+                                    if (present) ++it;
+                                    else it = m_initialUsbIds.erase(it);
+                                }
+                                // ...except right after the user disconnected it (the host restarts the devnode then)
+                                for (const auto& ud : m_userDetached) {
+                                    if (GetTickCount64() - ud.second < 15000 && !IdInList(m_initialUsbIds, ud.first)) {
+                                        m_initialUsbIds.push_back(ud.first);
+                                    }
+                                }
                                 for (auto& p : parsed) {
                                     bool wasInitial = false;
                                     for (const auto& iid : m_initialUsbIds) {
@@ -1683,11 +1711,26 @@ void ServerClient::WorkerLoop() {
                                 devInfo.instanceId = instW;
                                 devInfo.removable = true;
                                 auto localDevs = UsbEnumerator::EnumerateExternal();
+                                bool present = false;
                                 for (const auto& ld : localDevs) {
                                     if (_wcsicmp(ld.instanceId.c_str(), instW.c_str()) == 0) {
                                         devInfo = ld;
+                                        present = true;
                                         break;
                                     }
+                                }
+                                for (const auto& ed : m_usbHost.GetExportedDevices()) {
+                                    if (_wcsicmp(ed.instanceId.c_str(), instW.c_str()) == 0) {
+                                        devInfo = ed;
+                                        present = true;
+                                        break;
+                                    }
+                                }
+                                if (!present) {
+                                    std::lock_guard<std::mutex> lock(m_mutex);
+                                    m_pendingFileCtrl.push_back("__RD_USB_ATTACH_RES__:5," + b64Inst);
+                                    m_pendingHostUsbRefresh = true;
+                                    continue;
                                 }
                                 if (devInfo.vid == 0 && devInfo.pid == 0) {
                                     const wchar_t* vp = wcsstr(instW.c_str(), L"VID_");
