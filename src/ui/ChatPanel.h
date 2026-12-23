@@ -123,6 +123,8 @@ private:
     int m_selAnchor = 0;
     int m_selActive = 0;
     bool m_selectingText = false;
+    ULONGLONG m_dblClickTick = 0;   // for triple click
+    POINT m_dblClickPos{};
     bool m_draggingScroll = false;
     int m_dragStartY = 0;
     int m_dragStartScroll = 0;

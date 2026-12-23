@@ -24,6 +24,7 @@ void PrivacyOverlay::Init(HINSTANCE hInst, HWND notifyHwnd) {
     m_hInst = hInst;
     m_notifyHwnd = notifyHwnd;
     s_instance = this;
+    SystemParametersInfoW(SPI_SETCURSORS, 0, nullptr, 0); // restore the cursor if an earlier run died while hiding it
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -88,9 +89,15 @@ LRESULT CALLBACK PrivacyOverlay::LlKeyboardProc(int code, WPARAM wp, LPARAM lp) 
         HWND fg = GetForegroundWindow();
         if (s_instance->m_chatTopHwnd && fg == s_instance->m_chatTopHwnd &&
             IsWindowVisible(s_instance->m_chatTopHwnd) && !IsIconic(s_instance->m_chatTopHwnd)) {
-            bool isWin = (k->vkCode == VK_LWIN || k->vkCode == VK_RWIN);
-            bool isAltTab = (k->vkCode == VK_TAB && (k->flags & LLKHF_ALTDOWN));
-            if (!isWin && !isAltTab) {
+            // Win, Start menu (Ctrl+Esc), Task Manager (Ctrl+Shift+Esc), Alt+Tab/Esc/F4/Space,
+            // menu key and the browser / launcher keys all lead out of the chat.
+            // (Not every Alt combination: AltGr is needed for characters such as @.)
+            const DWORD vk = k->vkCode;
+            const bool alt = (k->flags & LLKHF_ALTDOWN) != 0;
+            const bool leaves = vk == VK_LWIN || vk == VK_RWIN || vk == VK_ESCAPE || vk == VK_APPS ||
+                                (alt && (vk == VK_TAB || vk == VK_F4 || vk == VK_SPACE)) ||
+                                (vk >= VK_BROWSER_BACK && vk <= VK_LAUNCH_APP2);
+            if (!leaves) {
                 return CallNextHookEx(nullptr, code, wp, lp);
             }
         } else if ((wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN) &&
@@ -157,38 +164,43 @@ void PrivacyOverlay::EnforceTopmost() {
     bool rectOk = (mr.left == vx && mr.top == vy && (mr.right - mr.left) == vw && (mr.bottom - mr.top) == vh);
     bool hasBtn = (m_btnHwnd && IsWindowVisible(m_btnHwnd));
     bool hasChat = (m_chatTopHwnd && IsWindow(m_chatTopHwnd) && IsWindowVisible(m_chatTopHwnd) && !IsIconic(m_chatTopHwnd));
+    HWND chat = hasChat ? m_chatTopHwnd : nullptr;
 
-    if (hasChat) {
-        bool chatTop = (GetWindowLongW(m_chatTopHwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
-        HWND afterChat = GetWindow(m_chatTopHwnd, GW_HWNDNEXT);
-        bool orderOk = chatTop && (hasBtn
-            ? (afterChat == m_btnHwnd && GetWindow(m_btnHwnd, GW_HWNDNEXT) == m_hwnd)
-            : (afterChat == m_hwnd));
-        if (orderOk && rectOk) return;
-
-        if (!chatTop || GetTopWindow(nullptr) != m_chatTopHwnd) {
-            SetWindowPos(m_chatTopHwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+    // What is really on screen, top down. Hidden windows and our own menus / tooltips do not count,
+    // a foreign window such as a context menu above us does.
+    auto skipIrrelevant = [&](HWND w) {
+        const DWORD self = GetCurrentProcessId();
+        for (; w; w = GetWindow(w, GW_HWNDNEXT)) {
+            if (w == chat || w == m_btnHwnd || w == m_hwnd) break;
+            RECT r{};
+            if (!IsWindowVisible(w) || !GetWindowRect(w, &r) || IsRectEmpty(&r)) continue;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(w, &pid);
+            if (pid != self) break;
         }
-        PlaceBelow(m_chatTopHwnd);
+        return w;
+    };
+    HWND w = skipIrrelevant(GetTopWindow(nullptr));
+    bool orderOk = true;
+    const HWND expected[] = { chat, hasBtn ? m_btnHwnd : nullptr, m_hwnd };
+    for (HWND e : expected) {
+        if (!e) continue;
+        if (w != e) { orderOk = false; break; }
+        w = skipIrrelevant(GetWindow(w, GW_HWNDNEXT));
+    }
+    if (orderOk && rectOk) return;
+
+    constexpr UINT kKeep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING;
+    if (hasChat) {
+        SetWindowPos(chat, HWND_TOPMOST, 0, 0, 0, 0, kKeep);
+        PlaceBelow(chat);
         if (!rectOk) {
-            HWND after = hasBtn ? m_btnHwnd : m_chatTopHwnd;
-            SetWindowPos(m_hwnd, after, vx, vy, vw, vh, SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+            SetWindowPos(m_hwnd, hasBtn ? m_btnHwnd : chat, vx, vy, vw, vh, SWP_NOACTIVATE | SWP_NOSENDCHANGING);
         }
         return;
     }
-
-    HWND topWnd = GetTopWindow(nullptr);
-    bool orderOk = hasBtn
-        ? (topWnd == m_btnHwnd && GetWindow(m_btnHwnd, GW_HWNDNEXT) == m_hwnd)
-        : (topWnd == m_hwnd);
-    if (orderOk && rectOk) return;
-
+    // Raising the owner brings the owned button along, above it
     SetWindowPos(m_hwnd, HWND_TOPMOST, vx, vy, vw, vh, SWP_NOACTIVATE | SWP_NOSENDCHANGING);
-    if (hasBtn) {
-        SetWindowPos(m_btnHwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
-    }
 }
 
 void PrivacyOverlay::SetChatWindow(HWND chatHwnd) {
@@ -234,7 +246,7 @@ void PrivacyOverlay::Show() {
             L"RemoteDeskPrivacyChatBtn", L"",
             WS_POPUP,
             bx, by, bw, bh,
-            nullptr, nullptr, m_hInst, this);
+            m_hwnd, nullptr, m_hInst, this);
         if (m_btnHwnd) {
             SetLayeredWindowAttributes(m_btnHwnd, 0, 255, LWA_ALPHA);
             SetWindowDisplayAffinity(m_btnHwnd, WDA_EXCLUDEFROMCAPTURE);

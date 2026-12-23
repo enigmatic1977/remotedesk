@@ -1086,7 +1086,15 @@ bool ChatPanel::OnLButtonDown(HWND h, int width, int height, int topY, int botto
                 break;
             }
         }
-        if (hitMsg >= 0) {
+        if (hitMsg >= 0 && hitMsg == m_selectedMsg && m_dblClickTick != 0 &&
+            GetTickCount64() - m_dblClickTick <= GetDoubleClickTime() &&
+            abs(x - m_dblClickPos.x) <= GetSystemMetrics(SM_CXDOUBLECLK) &&
+            abs(y - m_dblClickPos.y) <= GetSystemMetrics(SM_CYDOUBLECLK)) {
+            m_dblClickTick = 0;
+            m_selAnchor = 0;
+            m_selActive = static_cast<int>(m_messages[hitMsg].text.size());
+            m_selectingText = false;
+        } else if (hitMsg >= 0) {
             m_selectedMsg = hitMsg;
             int ch = HitCharInBubble(hitMsg, x, y);
             m_selAnchor = ch;
@@ -1112,10 +1120,29 @@ bool ChatPanel::OnLButtonDblClk(HWND h, int width, int height, int topY, int bot
     for (const auto& bl : m_cachedBubbles) {
         if (!InRect(bl.rect, p)) continue;
         if (bl.msgIndex < 0 || bl.msgIndex >= static_cast<int>(m_messages.size())) break;
+        const std::wstring& text = m_messages[bl.msgIndex].text;
+        const int len = static_cast<int>(text.size());
+        // 0 = blank, 1 = word (Unicode aware, so Turkish letters count), 2 = punctuation
+        auto kind = [&](int i) {
+            const wchar_t c = text[i];
+            if (c == L' ' || c == L'\t' || c == L'\r' || c == L'\n') return 0;
+            return (IsCharAlphaNumericW(c) || c == L'_') ? 1 : 2;
+        };
+        int at = HitCharInBubble(bl.msgIndex, x, y);
+        if (at > 0 && (at >= len || (kind(at) != 1 && kind(at - 1) == 1))) --at;
+        int from = 0, to = 0;
+        if (at >= 0 && at < len) {
+            from = at;
+            to = at + 1;
+            while (from > 0 && kind(from - 1) == kind(at)) --from;
+            while (to < len && kind(to) == kind(at)) ++to;
+        }
         m_selectedMsg = bl.msgIndex;
-        m_selAnchor = 0;
-        m_selActive = static_cast<int>(m_messages[bl.msgIndex].text.size());
+        m_selAnchor = from;
+        m_selActive = to;
         m_selectingText = false;
+        m_dblClickTick = GetTickCount64();
+        m_dblClickPos = p;
         SetFocus(h);
         InvalidateRect(h, nullptr, FALSE);
         return true;

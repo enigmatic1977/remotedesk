@@ -569,7 +569,9 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         bool tabChanged = false;
         bool sessionClosed = false;
         if (!m_isFullscreen && m_tabBar.OnLButtonDown(h, mx, my, tabChanged, sessionClosed)) {
-            if (sessionClosed) {
+            if (m_privacyOverlay.IsVisible() && (tabChanged || sessionClosed || m_tabBar.ActiveTab() != T_CHAT)) {
+                OpenHostChatTab(h, true);
+            } else if (sessionClosed) {
                 SessionState st = m_server.CurrentSessionState();
                 bool needsConfirm = (st != SessionState::Idle &&
                                      st != SessionState::PeerOffline &&
@@ -1016,6 +1018,10 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case ServerClient::WM_SESSION_STATUS: {
         SessionState st = static_cast<SessionState>(wp);
         m_sessionView.SetState(st);
+        // The host drops privacy mode when the link breaks: switch it on again after a reconnect
+        if ((st == SessionState::ConnectedP2P || st == SessionState::ConnectedRelay) && m_sessionView.IsPrivacyActive()) {
+            m_server.SendPrivacyMode(true);
+        }
         const auto& str = Localization::Strings();
         std::wstring pName = m_server.PeerName();
         std::wstring titleWithPeer = pName.empty() ? std::wstring(str.toastConnectedTitle) : (pName + L"  •  " + str.toastConnectedTitle);
