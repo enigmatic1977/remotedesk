@@ -159,6 +159,7 @@ private:
     std::vector<std::string> m_pendingFileCtrl;
     std::vector<UsbDeviceInfo> m_remoteUsbDevices;
     std::vector<std::pair<std::wstring, ULONGLONG>> m_userDetached;
+    std::vector<UsbDeviceInfo> m_hostAttaching;   // host: captures still in progress
     std::vector<std::wstring> m_initialUsbIds;
     std::vector<std::wstring> m_connectingUsbIds;
     std::vector<std::pair<std::wstring, ULONGLONG>> m_connectingSince; // attach start time (GetTickCount64)

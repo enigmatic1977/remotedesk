@@ -1289,6 +1289,10 @@ void ServerClient::WorkerLoop() {
                         }
                         if (!exists) devs.push_back(ed);
                     }
+                    {
+                        std::lock_guard<std::mutex> lock(m_mutex);
+                        exported.insert(exported.end(), m_hostAttaching.begin(), m_hostAttaching.end());
+                    }
                     // A captured phone is enumerated again as the VirtualBox devnode: drop that twin
                     for (const auto& ed : exported) {
                         for (auto it = devs.begin(); it != devs.end(); ++it) {
@@ -1771,6 +1775,30 @@ void ServerClient::WorkerLoop() {
                                     if (vp) devInfo.vid = static_cast<uint16_t>(wcstoul(vp + 4, nullptr, 16));
                                     if (pp) devInfo.pid = static_cast<uint16_t>(wcstoul(pp + 4, nullptr, 16));
                                 }
+                                // Second request for a phone we are already capturing / exporting
+                                // (its VirtualBox twin): a second virtual port would only show an unknown device
+                                bool twin = false;
+                                if (devInfo.preArmed || _wcsicmp(devInfo.service.c_str(), L"VBoxUSB") == 0) {
+                                    auto owners = m_usbHost.GetExportedDevices();
+                                    {
+                                        std::lock_guard<std::mutex> lock(m_mutex);
+                                        owners.insert(owners.end(), m_hostAttaching.begin(), m_hostAttaching.end());
+                                    }
+                                    for (const auto& o : owners) {
+                                        if (o.vid == devInfo.vid && o.pid == devInfo.pid &&
+                                            _wcsicmp(o.instanceId.c_str(), instW.c_str()) != 0) { twin = true; break; }
+                                    }
+                                }
+                                if (twin) {
+                                    std::lock_guard<std::mutex> lock(m_mutex);
+                                    m_pendingFileCtrl.push_back("__RD_USB_ATTACH_RES__:9," + b64Inst); // silent
+                                    m_pendingHostUsbRefresh = true;
+                                    continue;
+                                }
+                                {
+                                    std::lock_guard<std::mutex> lock(m_mutex);
+                                    m_hostAttaching.push_back(devInfo);
+                                }
                                 std::thread([this, b64Inst, devInfo, instW]() {
                                     UsbTunnelError err = m_usbHost.AttachDevice(devInfo, [this, instW](const std::vector<uint8_t>& pkt) {
                                         if (!m_running.load()) return;
@@ -1778,6 +1806,13 @@ void ServerClient::WorkerLoop() {
                                         std::lock_guard<std::mutex> lk(m_mutex);
                                         m_pendingFileCtrl.push_back(std::move(msg));
                                     });
+                                    {
+                                        std::lock_guard<std::mutex> lock(m_mutex);
+                                        for (auto it = m_hostAttaching.begin(); it != m_hostAttaching.end(); ) {
+                                            if (_wcsicmp(it->instanceId.c_str(), instW.c_str()) == 0) it = m_hostAttaching.erase(it);
+                                            else ++it;
+                                        }
+                                    }
                                     if (!m_running.load()) return;
                                     int code = 4;
                                     switch (err) {
@@ -1913,7 +1948,8 @@ void ServerClient::WorkerLoop() {
                                                 }
                                             }
                                         }
-                                        if (code == 2) statusWp = 3;
+                                        if (code == 9) statusWp = 9;
+                                        else if (code == 2) statusWp = 3;
                                         else if (code == 5) statusWp = 5;
                                     }
                                     if (m_notifyHwnd && IsWindow(m_notifyHwnd)) {

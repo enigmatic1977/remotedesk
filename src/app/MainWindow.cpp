@@ -1225,8 +1225,16 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             else ++it;
         }
         bool autoNew = m_sessionView.Panel().IsUsbAutoConnect();
+        std::vector<uint32_t> busy; // one automatic attach per VID:PID
+        for (const auto& d : devs) {
+            if (d.attached || d.connecting) busy.push_back((static_cast<uint32_t>(d.vid) << 16) | d.pid);
+        }
         for (const auto& d : devs) {
             if (d.attached || d.connecting) continue;
+            const uint32_t vp = (static_cast<uint32_t>(d.vid) << 16) | d.pid;
+            bool isBusy = false;
+            for (uint32_t b : busy) if (b == vp) { isBusy = true; break; }
+            if (isBusy) continue;
             bool already = false;
             for (const auto& tid : m_autoTriggeredUsbIds) {
                 if (_wcsicmp(tid.c_str(), d.instanceId.c_str()) == 0) { already = true; break; }
@@ -1236,6 +1244,7 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             if (IsUsbManualOff(d.vid, d.pid)) continue;
             if ((autoNew && d.newlyPlugged) || IsUsbInHistory(d.instanceId, d.vid, d.pid)) {
                 m_autoTriggeredUsbIds.push_back(d.instanceId);
+                busy.push_back(vp);
                 m_server.RequestUsbAttach(d.instanceId);
             }
         }
