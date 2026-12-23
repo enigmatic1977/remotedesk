@@ -78,8 +78,9 @@ void RemoveUsbHistoryId(const std::wstring& instId) {
     if (instId.empty()) return;
     auto list = LoadUsbHistory();
     bool changed = false;
+    const std::wstring vp = ExtractVidPidTag(instId); // IsUsbInHistory matches this too
     for (auto it = list.begin(); it != list.end(); ) {
-        if (_wcsicmp(it->c_str(), instId.c_str()) == 0) {
+        if (_wcsicmp(it->c_str(), instId.c_str()) == 0 || (!vp.empty() && _wcsicmp(it->c_str(), vp.c_str()) == 0)) {
             it = list.erase(it);
             changed = true;
         } else {
@@ -87,6 +88,27 @@ void RemoveUsbHistoryId(const std::wstring& instId) {
         }
     }
     if (changed) WriteUsbHistory(list);
+}
+
+std::vector<std::wstring> g_usbManualOff; // "VID_xxxx&PID_xxxx", UI thread only
+
+void SetUsbManualOff(const std::wstring& instId, bool off) {
+    const std::wstring vp = ExtractVidPidTag(instId);
+    if (vp.empty()) return;
+    for (auto it = g_usbManualOff.begin(); it != g_usbManualOff.end(); ) {
+        if (_wcsicmp(it->c_str(), vp.c_str()) == 0) it = g_usbManualOff.erase(it);
+        else ++it;
+    }
+    if (off) g_usbManualOff.push_back(vp);
+}
+
+bool IsUsbManualOff(uint16_t vid, uint16_t pid) {
+    wchar_t tag[24]{};
+    swprintf(tag, 24, L"VID_%04X&PID_%04X", vid, pid);
+    for (const auto& s : g_usbManualOff) {
+        if (_wcsicmp(s.c_str(), tag) == 0) return true;
+    }
+    return false;
 }
 
 } // namespace
@@ -686,9 +708,11 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                 if (m_sessionView.Panel().TakeUsbAction(usbInst, doAttach)) {
                     if (doAttach) {
                         SaveUsbHistoryId(usbInst);
+                        SetUsbManualOff(usbInst, false);
                         m_server.RequestUsbAttach(usbInst);
                     } else {
                         RemoveUsbHistoryId(usbInst);
+                        SetUsbManualOff(usbInst, true);
                         m_server.RequestUsbDetach(usbInst);
                     }
                 }
@@ -1208,6 +1232,8 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                 if (_wcsicmp(tid.c_str(), d.instanceId.c_str()) == 0) { already = true; break; }
             }
             if (already) continue;
+            // Disconnected by hand: leave it alone until the user connects it again
+            if (IsUsbManualOff(d.vid, d.pid)) continue;
             if ((autoNew && d.newlyPlugged) || IsUsbInHistory(d.instanceId, d.vid, d.pid)) {
                 m_autoTriggeredUsbIds.push_back(d.instanceId);
                 m_server.RequestUsbAttach(d.instanceId);

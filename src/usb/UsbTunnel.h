@@ -81,6 +81,7 @@ private:
         std::atomic<SOCKET> clientSock{ INVALID_SOCKET };
         std::mutex sendMutex;
         int rxTrace = 0;            // guarded by sendMutex
+        int txTrace = 0;            // bridge thread only
         bool earlyAck = false;      // Spreadtrum/Unisoc only
         UsbEarlyAck ack;            // guarded by sendMutex
         std::atomic<bool> running{ false };
@@ -163,6 +164,7 @@ private:
         std::atomic<int> consecutiveGone{ 0 };
         std::atomic<bool> diagLogged{ false };
         std::atomic<int> traceCount{ 0 };   // limits the per-URB trace log
+        int rxTrace = 0;
         std::atomic<int> submitTrace{ 0 };
 
         std::mutex qMutex;                  // guards queues + inflight

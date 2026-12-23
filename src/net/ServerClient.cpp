@@ -1797,6 +1797,9 @@ void ServerClient::WorkerLoop() {
                                         UsbDeviceInfo targetDev{};
                                         targetDev.instanceId = instW;
                                         targetDev.removable = true;
+                                        // Fallback if the list no longer holds it: never attach as 0000:0000
+                                        if (const wchar_t* vp = wcsstr(instW.c_str(), L"VID_")) targetDev.vid = static_cast<uint16_t>(wcstoul(vp + 4, nullptr, 16));
+                                        if (const wchar_t* pp = wcsstr(instW.c_str(), L"PID_")) targetDev.pid = static_cast<uint16_t>(wcstoul(pp + 4, nullptr, 16));
                                         {
                                             std::lock_guard<std::mutex> lock(m_mutex);
                                             for (const auto& d : m_remoteUsbDevices) {

@@ -192,7 +192,7 @@ bool UsbViewerBridge::IsUdeDriverAvailable() {
 }
 
 UsbTunnelError UsbViewerBridge::AttachDevice(const UsbDeviceInfo& dev, SendUrbFn sendUrb) {
-    UsbLog("Viewer AttachDevice start vid=%04x pid=%04x", dev.vid, dev.pid);
+    UsbLog("Viewer AttachDevice start vid=%04x pid=%04x build " __DATE__ " " __TIME__, dev.vid, dev.pid);
     if (!UsbDriverInstaller::EnsureViewerUdeInstalled()) {
         UsbLog("Viewer EnsureViewerUdeInstalled FAILED err=%lu", GetLastError());
         return UsbTunnelError::DriverMissingViewer;
@@ -454,6 +454,10 @@ void UsbViewerBridge::TcpBridgeLoop(std::shared_ptr<AttachedPort> portObj, SendU
             if (n <= 0) {
                 UsbLog("Viewer TcpBridgeLoop recv ended n=%d wsa=%d", n, WSAGetLastError());
                 break;
+            }
+            if (n >= 512 && portObj->txTrace < 200) {
+                ++portObj->txTrace;
+                UsbLog("Viewer TX chunk=%d from driver", n);
             }
             std::vector<uint8_t> toHost;
             if (portObj->earlyAck) {
@@ -767,7 +771,7 @@ void UsbHostBridge::PrepareDescriptors(ExportedDevice* devObj) {
 }
 
 UsbTunnelError UsbHostBridge::AttachDevice(const UsbDeviceInfo& dev, SendUrbFn sendUrb) {
-    UsbLog("Host AttachDevice start vid=%04x pid=%04x", dev.vid, dev.pid);
+    UsbLog("Host AttachDevice start vid=%04x pid=%04x build " __DATE__ " " __TIME__, dev.vid, dev.pid);
     if (!UsbDriverInstaller::EnsureHostVBoxInstalled()) {
         UsbLog("Host EnsureHostVBoxInstalled FAILED");
         return UsbTunnelError::DriverMissingHost;
@@ -1078,6 +1082,10 @@ void UsbHostBridge::PushUrbRequest(uint32_t tag, const std::vector<uint8_t>& pac
     if (devObj->closing.load()) return;
     devObj->rxBuffer.insert(devObj->rxBuffer.end(), packet.begin(), packet.end());
     ProcessStream(devObj.get());
+    if (packet.size() >= 512 && devObj->rxTrace < 200) {
+        ++devObj->rxTrace; // guarded by ioMutex
+        UsbLog("Host RX chunk=%zu left=%zu", packet.size(), devObj->rxBuffer.size());
+    }
 }
 
 void UsbHostBridge::ProcessStream(ExportedDevice* devObj) {
