@@ -496,6 +496,33 @@ bool IdInList(const std::vector<std::wstring>& list, const std::wstring& id) {
     for (const auto& x : list) if (_wcsicmp(x.c_str(), id.c_str()) == 0) return true;
     return false;
 }
+// The relay cuts the text of a chat message at about 1000 characters. Longer control
+// messages (USB data above all) travel in pieces: __RD_FRAG__:<F|M|L>:<part>
+constexpr size_t kCtrlPart = 700; // 700 + prefix stays under 1000 once base64 encoded
+constexpr const char* kFragTag = "__RD_FRAG__:";
+
+std::vector<std::string> SplitCtrl(const std::string& msg) {
+    if (msg.size() <= kCtrlPart) return { msg };
+    std::vector<std::string> parts;
+    for (size_t off = 0; off < msg.size(); off += kCtrlPart) {
+        const char kind = off == 0 ? 'F' : (off + kCtrlPart >= msg.size() ? 'L' : 'M');
+        parts.push_back(std::string(kFragTag) + kind + ':' + msg.substr(off, kCtrlPart));
+    }
+    return parts;
+}
+
+// Returns true when msg holds a complete message (possibly rebuilt from its pieces)
+bool JoinCtrl(std::string& pending, std::string& msg) {
+    if (msg.compare(0, 12, kFragTag) != 0 || msg.size() < 14) return true;
+    const char kind = msg[12];
+    if (kind == 'F') pending.clear();
+    else if (pending.empty()) return false; // start was lost
+    pending.append(msg, 14, std::string::npos);
+    if (kind != 'L' && pending.size() < 16 * 1024 * 1024) return false;
+    msg.swap(pending);
+    pending.clear();
+    return true;
+}
 } // namespace
 
 void ServerClient::OnViewerUsbGone(const std::wstring& instW, bool notifyHost) {
@@ -1052,6 +1079,7 @@ void ServerClient::WorkerLoop() {
         FrameAssembler assembler;
         bool hostMode = false;
         bool hostUseP2P = false;
+        std::string ctrlParts; // pieces of a long control message
         int hostQualityLevel = 1; // 0=Low, 1=Medium, 2=High, 3=Ultra
         std::string hostTargetId;
         sockaddr_in hostPeerAddr{};
@@ -1304,10 +1332,14 @@ void ServerClient::WorkerLoop() {
             if (!fileCtrlToSend.empty()) {
                 std::string target = hostMode ? hostTargetId : viewerTargetId;
                 if (!target.empty()) {
+                    bool sendFailed = false;
                     for (const auto& fctrl : fileCtrlToSend) {
-                        std::string b64 = Base64Encode(reinterpret_cast<const BYTE*>(fctrl.data()), fctrl.size());
-                        std::string cmsg = "{\"type\":\"chat\",\"target\":\"" + target + "\",\"text\":\"" + b64 + "\"}\n";
-                        if (!tls.SendAll(cmsg.c_str(), cmsg.size())) break;
+                        for (const auto& part : SplitCtrl(fctrl)) {
+                            std::string b64 = Base64Encode(reinterpret_cast<const BYTE*>(part.data()), part.size());
+                            std::string cmsg = "{\"type\":\"chat\",\"target\":\"" + target + "\",\"text\":\"" + b64 + "\"}\n";
+                            if (!tls.SendAll(cmsg.c_str(), cmsg.size())) { sendFailed = true; break; }
+                        }
+                        if (sendFailed) break;
                     }
                 }
             }
@@ -1612,6 +1644,7 @@ void ServerClient::WorkerLoop() {
                     if (!b64.empty()) {
                         std::vector<BYTE> raw = Base64Decode(b64);
                         std::string utf8(raw.begin(), raw.end());
+                        if (!JoinCtrl(ctrlParts, utf8)) continue;
                         if (utf8 == "__RD_PRIVACY__:1" || utf8 == "__RD_PRIVACY__:0") {
                             if (hostMode && m_notifyHwnd && IsWindow(m_notifyHwnd)) {
                                 PostMessageW(m_notifyHwnd, WM_PRIVACY_MODE, utf8 == "__RD_PRIVACY__:1" ? 1 : 0, 0);
