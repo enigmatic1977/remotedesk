@@ -175,6 +175,8 @@ public:
             return false;
         }
         freeaddrinfo(res);
+        BOOL noDelay = TRUE; // small USB/IP messages must not wait for Nagle
+        setsockopt(m_sock, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
         return PerformHandshake(host);
     }
 

@@ -246,6 +246,7 @@ UsbTunnelError UsbViewerBridge::AttachDevice(const UsbDeviceInfo& dev, SendUrbFn
     portObj->instanceId = dev.instanceId;
     portObj->tag = UsbTunnelUtil::TagFor(dev.instanceId);
     portObj->hUde = hUde;
+    portObj->earlyAck = dev.vid == 0x1782;
     portObj->listenSock.store(ls);
     portObj->running.store(true);
 
@@ -413,9 +414,16 @@ void UsbViewerBridge::PushUrbResponse(uint32_t tag, const std::vector<uint8_t>& 
     // The (possibly blocking) socket send happens without holding m_mutex
     std::lock_guard<std::mutex> sl(target->sendMutex);
     SOCKET cs = target->clientSock.load();
-    if (cs != INVALID_SOCKET) {
+    if (cs == INVALID_SOCKET) return;
+    if (!target->earlyAck) {
         SendAllTcp(cs, packet.data(), packet.size());
+        return;
     }
+    std::vector<uint8_t> toDriver;
+    if (target->ack.FromHost(packet.data(), packet.size(), toDriver) > 0) {
+        UsbLog("Viewer early-acked bulk OUT failed on host");
+    }
+    if (!toDriver.empty()) SendAllTcp(cs, toDriver.data(), toDriver.size());
 }
 
 void UsbViewerBridge::TcpBridgeLoop(std::shared_ptr<AttachedPort> portObj, SendUrbFn sendUrb) {
@@ -443,9 +451,21 @@ void UsbViewerBridge::TcpBridgeLoop(std::shared_ptr<AttachedPort> portObj, SendU
                 UsbLog("Viewer TcpBridgeLoop recv ended n=%d wsa=%d", n, WSAGetLastError());
                 break;
             }
-            if (sendUrb) {
-                std::vector<uint8_t> pkt(buf.begin(), buf.begin() + n);
-                sendUrb(pkt);
+            std::vector<uint8_t> toHost;
+            if (portObj->earlyAck) {
+                {
+                    std::lock_guard<std::mutex> sl(portObj->sendMutex);
+                    std::vector<uint8_t> toDriver;
+                    portObj->ack.FromDriver(buf.data(), static_cast<size_t>(n), toHost, toDriver);
+                    if (!toDriver.empty()) SendAllTcp(cs, toDriver.data(), toDriver.size());
+                }
+                // Outside the lock: sending to the host must not block incoming replies
+                for (size_t off = 0; sendUrb && off < toHost.size(); off += buf.size()) {
+                    size_t take = (std::min)(toHost.size() - off, buf.size());
+                    sendUrb(std::vector<uint8_t>(toHost.begin() + off, toHost.begin() + off + take));
+                }
+            } else if (sendUrb) {
+                sendUrb(std::vector<uint8_t>(buf.begin(), buf.begin() + n));
             }
         }
     }

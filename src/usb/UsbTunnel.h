@@ -24,6 +24,7 @@
 #include <vector>
 #include "UsbEnumerator.h"
 #include "UsbIpProtocol.h"
+#include "UsbEarlyAck.h"
 
 enum class UsbTunnelError {
     Ok = 0,
@@ -79,6 +80,8 @@ private:
         std::atomic<SOCKET> listenSock{ INVALID_SOCKET };
         std::atomic<SOCKET> clientSock{ INVALID_SOCKET };
         std::mutex sendMutex;
+        bool earlyAck = false;      // Spreadtrum/Unisoc only
+        UsbEarlyAck ack;            // guarded by sendMutex
         std::atomic<bool> running{ false };
         std::atomic<bool> ready{ false };
         std::thread bridgeThread;
