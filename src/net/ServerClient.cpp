@@ -1289,10 +1289,8 @@ void ServerClient::WorkerLoop() {
                         }
                         if (!exists) devs.push_back(ed);
                     }
-                    {
-                        std::lock_guard<std::mutex> lock(m_mutex);
-                        exported.insert(exported.end(), m_hostAttaching.begin(), m_hostAttaching.end());
-                    }
+                    // m_mutex is already held here: locking it again deadlocks the network thread
+                    exported.insert(exported.end(), m_hostAttaching.begin(), m_hostAttaching.end());
                     // A captured phone is enumerated again as the VirtualBox devnode: drop that twin
                     for (const auto& ed : exported) {
                         for (auto it = devs.begin(); it != devs.end(); ++it) {
