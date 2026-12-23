@@ -37,8 +37,6 @@ public:
     void AddMessage(bool isSelf, const std::wstring& text);
     void ClearMessages();
     void SetUsbDevices(std::vector<UsbDeviceInfo> devices);
-    void AddUsbDebugLines(const std::vector<std::wstring>& lines);
-    void ClearUsbDebugLines() { m_usbDebugLines.clear(); }
     void SetUsbOptions(bool hideStandard, bool autoConnect) { m_usbOnlyNew = hideStandard; m_usbAutoConnect = autoConnect; }
     bool IsUsbOnlyNew() const { return m_usbOnlyNew; }
     bool IsUsbAutoConnect() const { return m_usbAutoConnect; }
@@ -62,6 +60,7 @@ public:
     bool OnMouseWheel(int width, int height, int topY, int bottomY, int x, int y, short delta);
     bool OnMouseMove(int width, int height, int topY, int bottomY, int x, int y);
     void OnMouseLeave();
+    bool OnLButtonDblClk(HWND h, int width, int height, int topY, int bottomY, int x, int y);
     bool OnLButtonDown(HWND h, int width, int height, int topY, int bottomY, int x, int y);
     bool OnLButtonUp(int width, int height, int topY, int bottomY, int x, int y); // returns true if Send clicked
     bool OnRButtonUp(HWND h, int width, int height, int topY, int bottomY, int x, int y);
@@ -87,8 +86,6 @@ private:
     RECT SendBtnRect(int width, int height, int topY, int bottomY) const;
     RECT UsbOptionsRect(int width, int height, int topY, int bottomY) const;
     RECT UsbListAreaRect(int width, int height, int topY, int bottomY) const;
-    RECT UsbDebugAreaRect(int width, int height, int topY, int bottomY) const;
-    RECT UsbDebugCopyBtnRect(const RECT& dbgR) const;
     RECT UsbFilterCheckRect(const RECT& optsR) const;
     RECT UsbAutoCheckRect(const RECT& optsR) const;
     RECT UsbRowRect(const RECT& area, int idx) const;
@@ -143,8 +140,6 @@ private:
     bool m_usbAutoConnect = true;
     bool m_hoverUsbFilter = false;
     bool m_hoverUsbAuto = false;
-    bool m_hoverUsbDbgCopy = false;
-    std::vector<std::wstring> m_usbDebugLines;
     std::wstring m_pendingUsbInstance;
     bool m_pendingUsbAttach = false;
 };

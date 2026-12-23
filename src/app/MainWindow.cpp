@@ -315,6 +315,7 @@ void MainWindow::SetFullscreen(HWND h, bool enable) {
         if (GetMonitorInfoW(mon, &info)) {
             if (m_wasMaximized) ShowWindow(h, SW_RESTORE);
             m_isFullscreen = true;
+            m_panelOpenBeforeFs = m_sessionView.Panel().IsOpen();
             m_sessionView.SetFullscreen(true);
             SyncChatControls(h);
             m_fsBarHideAt = GetTickCount64() + 1000;
@@ -330,6 +331,11 @@ void MainWindow::SetFullscreen(HWND h, bool enable) {
         m_isFullscreen = false;
         m_fsBarHideAt = 0;
         m_sessionView.SetFullscreen(false);
+        const SessionState st = m_server.CurrentSessionState();
+        if (m_panelOpenBeforeFs && (st == SessionState::ConnectedP2P || st == SessionState::ConnectedRelay ||
+                                    st == SessionState::PeerReconnecting || st == SessionState::Reconnecting)) {
+            m_sessionView.Panel().SetOpen(true);
+        }
         if (m_savedPlacement.length == sizeof(m_savedPlacement)) {
             // Restore exact normal rect and show state (keeps taskbar visible & max/restore working)
             SetWindowPlacement(h, &m_savedPlacement);
@@ -340,6 +346,7 @@ void MainWindow::SetFullscreen(HWND h, bool enable) {
         m_wasMaximized = false;
         SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0,
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE);
+        SyncChatControls(h);
     }
     InvalidateRect(h, nullptr, FALSE);
 }
@@ -489,7 +496,7 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             dirty = m_tabBar.OnMouseMove(h, mx, my);
             if (m_incomingBar.OnMouseMove(rc.right, rc.bottom, mx, my)) dirty = true;
         } else if (m_tabBar.ActiveTab() == T_SESSION) {
-            if (my <= Theme::S(4)) {
+            if (my <= 0) { // only when the pointer is pushed right against the top edge
                 if (!m_sessionView.IsFullscreenBarVisible()) {
                     m_sessionView.SetFullscreenBarVisible(true);
                     dirty = true;
@@ -579,7 +586,6 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                     }
                     SetFullscreen(h, false);
                     m_autoTriggeredUsbIds.clear();
-                    m_sessionView.Panel().ClearUsbDebugLines();
                     m_server.DisconnectSession();
                     m_tabBar.CloseSessionTab(h);
                     m_homeView.SetVisible(m_tabBar.ActiveTab() == T_HOME);
@@ -690,7 +696,6 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                     }
                     SetFullscreen(h, false);
                     m_autoTriggeredUsbIds.clear();
-                    m_sessionView.Panel().ClearUsbDebugLines();
                     m_server.DisconnectSession();
                     m_tabBar.CloseSessionTab(h);
                     m_homeView.SetVisible(m_tabBar.ActiveTab() == T_HOME);
@@ -763,6 +768,21 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
 
     case WM_LBUTTONDBLCLK: {
+        {
+            const int mx = GET_X_LPARAM(lp), my = GET_Y_LPARAM(lp);
+            RECT rc;
+            GetClientRect(h, &rc);
+            if (m_tabBar.ActiveTab() == T_CHAT) {
+                int topY = Theme::S(Theme::BAR_H);
+                int botY = rc.bottom - Theme::S(Theme::STATUSBAR_H) - (m_incomingBar.Mode() == IncomingBarMode::ActiveHost ? Theme::S(IncomingBar::BAR_HEIGHT) : 0);
+                if (m_sessionView.Panel().OnLButtonDblClk(h, rc.right, rc.bottom, topY, botY, mx, my)) return 0;
+            } else if (m_tabBar.ActiveTab() == T_SESSION && m_sessionView.HasVideoFrame() && m_sessionView.Panel().IsOpen()) {
+                int barTop = m_isFullscreen ? 0 : Theme::S(Theme::BAR_H);
+                int botArea = m_isFullscreen ? rc.bottom : (rc.bottom - Theme::S(Theme::STATUSBAR_H));
+                int panelTop = (m_isFullscreen && !m_sessionView.IsFullscreenBarVisible()) ? 0 : (barTop + Theme::S(36));
+                if (m_sessionView.Panel().OnLButtonDblClk(h, rc.right, rc.bottom, panelTop, botArea, mx, my)) return 0;
+            }
+        }
         if (m_tabBar.ActiveTab() == T_HOME &&
             m_homeView.OnLButtonDblClk(h, GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) {
             std::wstring targetFormatted;
@@ -1198,15 +1218,6 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
         mi->ptMinTrackSize.x = Theme::S(700);
         mi->ptMinTrackSize.y = Theme::S(250);
-        return 0;
-    }
-
-    case ServerClient::WM_USB_DEBUG: {
-        std::vector<std::wstring> lines;
-        if (m_server.TakeUsbDebugLogs(lines)) {
-            m_sessionView.Panel().AddUsbDebugLines(lines);
-            InvalidateRect(h, nullptr, FALSE);
-        }
         return 0;
     }
 

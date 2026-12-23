@@ -40,6 +40,7 @@ private:
     bool m_isFullscreen = false;
     bool m_wasMaximized = false;
     ULONGLONG m_fsBarHideAt = 0;
+    bool m_panelOpenBeforeFs = false;
     std::atomic<DWORD> m_selfClipSeq{ 0 };
     std::string m_currentOutgoingId;
     WINDOWPLACEMENT m_savedPlacement{};

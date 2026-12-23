@@ -1,4 +1,5 @@
 #include "UsbTunnel.h"
+#include "../core/SessionLog.h"
 #include "UsbDriverInstaller.h"
 #include <setupapi.h>
 #include <cfgmgr32.h>
@@ -26,14 +27,7 @@ void UsbLog(const char* fmt, ...) {
     char stamp[32]{};
     snprintf(stamp, sizeof(stamp), "[%02d:%02d:%02d.%03d] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
 
-    wchar_t tmp[MAX_PATH]{};
-    GetTempPathW(MAX_PATH, tmp);
-    std::wstring path = std::wstring(tmp) + L"RemoteDesk_usb.log";
-    FILE* f = _wfopen(path.c_str(), L"a");
-    if (f) {
-        fprintf(f, "%s%s\n", stamp, msg);
-        fclose(f);
-    }
+    SessionLog::WriteStamped(std::string(stamp) + msg);
 
     std::function<void(const std::string&)> cb;
     {

@@ -53,7 +53,6 @@ public:
     static constexpr UINT WM_USB_DEVICES      = WM_APP + 112;
     static constexpr UINT WM_USB_STATUS       = WM_APP + 113; // wParam: 0=attached,1=detached(lParam=1: lost),2=missingViewerDrv,3=missingHostDrv,4=error,
                                                                     // 5=hostCaptureFailed,6=viewerPortFailed,7=timeout
-    static constexpr UINT WM_USB_DEBUG        = WM_APP + 114;
 
     static constexpr const char* SERVER_HOST = "185.255.94.134";
     static constexpr int SERVER_TLS_PORT = 5543;
@@ -85,7 +84,6 @@ public:
     void RequestUsbDetach(const std::wstring& instanceId);
     // A virtual USB port on this (viewer) PC went away on its own, or the host lost the device.
     void OnViewerUsbGone(const std::wstring& instanceId, bool notifyHost);
-    bool TakeUsbDebugLogs(std::vector<std::wstring>& outLines);
     void SendChatMessage(const std::wstring& text);
     bool TakeIncomingChat(std::wstring& outText);
     void SendClipboardFiles(const std::vector<std::wstring>& paths);
@@ -163,7 +161,6 @@ private:
     std::vector<std::wstring> m_initialUsbIds;
     std::vector<std::wstring> m_connectingUsbIds;
     std::vector<std::pair<std::wstring, ULONGLONG>> m_connectingSince; // attach start time (GetTickCount64)
-    std::vector<std::wstring> m_usbDebugLogs;
     bool m_initialUsbCaptured = false;
     bool m_pendingHostUsbRefresh = false;
     uint32_t m_recvManifestTid = 0;

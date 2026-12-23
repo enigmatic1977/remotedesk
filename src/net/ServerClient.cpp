@@ -5,6 +5,7 @@
 #include <security.h>
 #include <schannel.h>
 #include "ServerClient.h"
+#include "../core/SessionLog.h"
 #include "../core/ConnectionHistory.h"
 #include "../media/ScreenCapture.h"
 #include <algorithm>
@@ -557,20 +558,13 @@ void ServerClient::Start(HWND notifyHwnd, const std::string& preferredId) {
     }
     UsbViewerBridge::SetLogCallback([this](const std::string& line) {
         if (!m_running.load()) return;
-        std::wstring wline = Utf8ToWide(line);
         bool isHost = !m_hostViewerId.empty();
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             if (isHost) {
                 std::string msg = "__RD_USB_DBG__:" + Base64Encode(reinterpret_cast<const BYTE*>(line.data()), line.size());
                 m_pendingFileCtrl.push_back(std::move(msg));
-            } else {
-                if (m_usbDebugLogs.size() > 60) m_usbDebugLogs.erase(m_usbDebugLogs.begin());
-                m_usbDebugLogs.push_back(wline);
             }
-        }
-        if (!isHost && m_notifyHwnd && IsWindow(m_notifyHwnd)) {
-            PostMessageW(m_notifyHwnd, WM_USB_DEBUG, 0, 0);
         }
     });
     UsbViewerBridge::SetPortClosedCallback([this](const std::wstring& instanceId) {
@@ -718,13 +712,6 @@ void ServerClient::RefreshHostUsbList() {
 std::vector<UsbDeviceInfo> ServerClient::GetRemoteUsbDevices() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_remoteUsbDevices;
-}
-
-bool ServerClient::TakeUsbDebugLogs(std::vector<std::wstring>& outLines) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_usbDebugLogs.empty()) return false;
-    outLines.swap(m_usbDebugLogs);
-    return true;
 }
 
 void ServerClient::RequestUsbAttach(const std::wstring& instanceId) {
@@ -935,6 +922,7 @@ void ServerClient::SetState(ServerState state, const std::wstring& formattedId) 
 }
 
 void ServerClient::SetSessionState(SessionState state) {
+    if (state != m_sessionState.load()) SessionLog::Write("session state -> " + std::to_string(static_cast<int>(state)));
     m_sessionState.store(state);
     if (state == SessionState::Idle || state == SessionState::PeerOffline ||
         state == SessionState::PeerClosed || state == SessionState::Rejected) {
@@ -1080,6 +1068,7 @@ void ServerClient::WorkerLoop() {
         bool hostMode = false;
         bool hostUseP2P = false;
         std::string ctrlParts; // pieces of a long control message
+        std::string loggedPeer;
         int hostQualityLevel = 1; // 0=Low, 1=Medium, 2=High, 3=Ultra
         std::string hostTargetId;
         sockaddr_in hostPeerAddr{};
@@ -1195,6 +1184,21 @@ void ServerClient::WorkerLoop() {
                         if (q >= 0 && q <= 3) hostQualityLevel = q;
                     }
                 }
+            }
+
+            {
+                const std::string& peer = hostMode ? hostTargetId : viewerTargetId;
+                if (!peer.empty()) {
+                    std::wstring peerName;
+                    {
+                        std::lock_guard<std::mutex> lock(m_mutex);
+                        peerName = m_peerName;
+                    }
+                    SessionLog::SetPeer(peer, peerName, hostMode ? "HOST (controlled)" : "VIEWER");
+                }
+                if (peer.empty() && !loggedPeer.empty()) SessionLog::Write("peer " + loggedPeer + " disconnected");
+                else if (!peer.empty() && peer != loggedPeer) SessionLog::Write("peer " + peer + " connected");
+                loggedPeer = peer;
             }
 
             // Send queued control messages and remote input events
@@ -1958,16 +1962,8 @@ void ServerClient::WorkerLoop() {
                             }
                         } else if (utf8.compare(0, 15, "__RD_USB_DBG__:") == 0) {
                             if (!hostMode) {
-                                std::vector<BYTE> b = Base64Decode(utf8.substr(15));
-                                std::wstring wline = Utf8ToWide(std::string(b.begin(), b.end()));
-                                {
-                                    std::lock_guard<std::mutex> lock(m_mutex);
-                                    if (m_usbDebugLogs.size() > 60) m_usbDebugLogs.erase(m_usbDebugLogs.begin());
-                                    m_usbDebugLogs.push_back(std::move(wline));
-                                }
-                                if (m_notifyHwnd && IsWindow(m_notifyHwnd)) {
-                                    PostMessageW(m_notifyHwnd, WM_USB_DEBUG, 0, 0);
-                                }
+                                std::vector<BYTE> dbg = Base64Decode(utf8.substr(15));
+                                SessionLog::WriteStamped(std::string(dbg.begin(), dbg.end()));
                             }
                         } else if (utf8.compare(0, 15, "__RD_USB_URB__:") == 0) {
                             std::string body = utf8.substr(15);
@@ -2088,7 +2084,7 @@ void ServerClient::WorkerLoop() {
                 }
                 }
             }
-            if (tlsBroken) break;
+            if (tlsBroken) { SessionLog::Write("server connection lost (TLS read failed)"); break; }
 
             // Viewer watchdog: detect peer internet drop if no frames arrive for 5s
             auto now = std::chrono::steady_clock::now();

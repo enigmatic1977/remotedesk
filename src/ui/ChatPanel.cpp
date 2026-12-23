@@ -127,13 +127,6 @@ void ChatPanel::SetUsbDevices(std::vector<UsbDeviceInfo> devices) {
     m_downUsbRow = -1;
 }
 
-void ChatPanel::AddUsbDebugLines(const std::vector<std::wstring>& lines) {
-    for (const auto& l : lines) {
-        if (m_usbDebugLines.size() >= 80) m_usbDebugLines.erase(m_usbDebugLines.begin());
-        m_usbDebugLines.push_back(l);
-    }
-}
-
 bool ChatPanel::HasAnyConnectingUsb() const {
     for (const auto& d : m_usbDevices) {
         if (d.connecting) return true;
@@ -148,23 +141,10 @@ RECT ChatPanel::UsbOptionsRect(int width, int height, int topY, int bottomY) con
     return RECT{ r.left + 1, r.top + headerH, r.right, r.top + headerH + optH };
 }
 
-RECT ChatPanel::UsbDebugAreaRect(int width, int height, int topY, int bottomY) const {
-    RECT r = PanelRect(width, height, topY, bottomY);
-    int dbgH = Theme::S(105);
-    int top = r.bottom - dbgH;
-    int minTop = r.top + HeaderHeight() + Theme::S(100);
-    if (top < minTop) top = r.bottom;
-    return RECT{ r.left + 1, top, r.right, r.bottom };
-}
-
-RECT ChatPanel::UsbDebugCopyBtnRect(const RECT& dbgR) const {
-    return RECT{ dbgR.right - Theme::S(68), dbgR.top + Theme::S(4), dbgR.right - Theme::S(8), dbgR.top + Theme::S(22) };
-}
-
 RECT ChatPanel::UsbListAreaRect(int width, int height, int topY, int bottomY) const {
     RECT opts = UsbOptionsRect(width, height, topY, bottomY);
-    RECT dbg = UsbDebugAreaRect(width, height, topY, bottomY);
-    return RECT{ opts.left, opts.bottom + 1, opts.right, dbg.top };
+    RECT panel = PanelRect(width, height, topY, bottomY);
+    return RECT{ opts.left, opts.bottom + 1, opts.right, panel.bottom };
 }
 
 RECT ChatPanel::UsbFilterCheckRect(const RECT& optsR) const {
@@ -594,38 +574,6 @@ void ChatPanel::Paint(HDC mem, int width, int height, int topY, int bottomY) con
 
         Theme::FillRectColor(mem, RECT{ optsR.left, optsR.bottom, optsR.right, optsR.bottom + 1 }, col.cardLine);
 
-        RECT dbgR = UsbDebugAreaRect(width, height, topY, bottomY);
-        if (dbgR.bottom > dbgR.top) {
-            Theme::FillRectColor(mem, RECT{ dbgR.left, dbgR.top, dbgR.right, dbgR.top + 1 }, col.cardLine);
-            Theme::FillRectColor(mem, RECT{ dbgR.left, dbgR.top + 1, dbgR.right, dbgR.bottom }, col.input);
-            HFONT df = CreateFontW(-Theme::S(10), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Consolas");
-            HGDIOBJ oDF = SelectObject(mem, df);
-            SetBkMode(mem, TRANSPARENT);
-            SetTextColor(mem, col.mute);
-            RECT hdrR = { dbgR.left + Theme::S(8), dbgR.top + Theme::S(4), dbgR.right - Theme::S(74), dbgR.top + Theme::S(22) };
-            DrawTextW(mem, L"USB Debug", -1, &hdrR, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-
-            RECT cbtn = UsbDebugCopyBtnRect(dbgR);
-            Theme::FillRectColor(mem, cbtn, m_hoverUsbDbgCopy ? col.accentHover : col.cardLine);
-            SetTextColor(mem, col.text);
-            DrawTextW(mem, L"Copy", -1, &cbtn, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-
-            int y = dbgR.top + Theme::S(24);
-            int lineH = Theme::S(13);
-            int maxLines = (dbgR.bottom - y - Theme::S(4)) / lineH;
-            if (maxLines < 1) maxLines = 1;
-            int startIdx = static_cast<int>(m_usbDebugLines.size()) - maxLines;
-            if (startIdx < 0) startIdx = 0;
-            for (int i = startIdx; i < static_cast<int>(m_usbDebugLines.size()); ++i) {
-                RECT lr = { dbgR.left + Theme::S(8), y, dbgR.right - Theme::S(8), y + lineH };
-                DrawTextW(mem, m_usbDebugLines[i].c_str(), -1, &lr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
-                y += lineH;
-            }
-            SelectObject(mem, oDF);
-            DeleteObject(df);
-        }
-
         RECT area = UsbListAreaRect(width, height, topY, bottomY);
         std::vector<int> visIdx = FilteredUsbIndices();
         if (visIdx.empty()) {
@@ -908,8 +856,6 @@ bool ChatPanel::IsClickableAt(int width, int height, int topY, int bottomY, int 
     if (m_activeTab == 1) {
         RECT optsR = UsbOptionsRect(width, height, topY, bottomY);
         if (InRect(UsbFilterCheckRect(optsR), p) || InRect(UsbAutoCheckRect(optsR), p)) return true;
-        RECT dbgR = UsbDebugAreaRect(width, height, topY, bottomY);
-        if (dbgR.bottom > dbgR.top && InRect(UsbDebugCopyBtnRect(dbgR), p)) return true;
         RECT area = UsbListAreaRect(width, height, topY, bottomY);
         std::vector<int> visIdx = FilteredUsbIndices();
         int rowH = Theme::S(52);
@@ -1015,12 +961,9 @@ bool ChatPanel::OnMouseMove(int width, int height, int topY, int bottomY, int x,
         else if (m_activeTab == 0 && InRect(SendBtnRect(width, height, topY, bottomY), p)) hovSend = true;
         else if (m_activeTab == 1) {
             RECT optsR = UsbOptionsRect(width, height, topY, bottomY);
-            RECT dbgR = UsbDebugAreaRect(width, height, topY, bottomY);
             if (InRect(UsbFilterCheckRect(optsR), p)) hovFlt = true;
             else if (InRect(UsbAutoCheckRect(optsR), p)) hovAuto = true;
-            else if (dbgR.bottom > dbgR.top && InRect(UsbDebugCopyBtnRect(dbgR), p)) m_hoverUsbDbgCopy = true;
             else {
-                m_hoverUsbDbgCopy = false;
                 RECT area = UsbListAreaRect(width, height, topY, bottomY);
                 std::vector<int> visIdx = FilteredUsbIndices();
                 int rowH = Theme::S(52);
@@ -1101,16 +1044,6 @@ bool ChatPanel::OnLButtonDown(HWND h, int width, int height, int topY, int botto
             InvalidateRect(h, nullptr, FALSE);
             return true;
         }
-        RECT dbgR = UsbDebugAreaRect(width, height, topY, bottomY);
-        if (dbgR.bottom > dbgR.top && InRect(UsbDebugCopyBtnRect(dbgR), p)) {
-            std::wstring all;
-            for (const auto& l : m_usbDebugLines) {
-                if (!all.empty()) all += L"\r\n";
-                all += l;
-            }
-            if (!all.empty()) ClipboardHelper::CopyText(h, all.c_str());
-            return true;
-        }
         RECT area = UsbListAreaRect(width, height, topY, bottomY);
         std::vector<int> visIdx = FilteredUsbIndices();
         int rowH = Theme::S(52);
@@ -1166,6 +1099,24 @@ bool ChatPanel::OnLButtonDown(HWND h, int width, int height, int topY, int botto
             m_selAnchor = 0;
             m_selActive = 0;
         }
+        InvalidateRect(h, nullptr, FALSE);
+        return true;
+    }
+    return false;
+}
+
+bool ChatPanel::OnLButtonDblClk(HWND h, int width, int height, int topY, int bottomY, int x, int y) {
+    if (!m_open || m_activeTab != 0) return false;
+    POINT p = { x, y };
+    if (!InRect(LogAreaRect(width, height, topY, bottomY), p)) return false;
+    for (const auto& bl : m_cachedBubbles) {
+        if (!InRect(bl.rect, p)) continue;
+        if (bl.msgIndex < 0 || bl.msgIndex >= static_cast<int>(m_messages.size())) break;
+        m_selectedMsg = bl.msgIndex;
+        m_selAnchor = 0;
+        m_selActive = static_cast<int>(m_messages[bl.msgIndex].text.size());
+        m_selectingText = false;
+        SetFocus(h);
         InvalidateRect(h, nullptr, FALSE);
         return true;
     }
