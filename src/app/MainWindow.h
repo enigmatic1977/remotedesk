@@ -41,6 +41,11 @@ private:
     bool m_wasMaximized = false;
     ULONGLONG m_fsBarHideAt = 0;
     bool m_panelOpenBeforeFs = false;
+    void PressRemote(HWND h, int bit, uint16_t x, uint16_t y);
+    void ReleaseRemote(HWND h, int bit, uint16_t x, uint16_t y);
+    void ReleaseAllRemote(HWND h);
+    int m_remoteHeld = 0;                 // mouse buttons pressed on the remote PC
+    uint16_t m_remoteX = 0, m_remoteY = 0;
     bool ApplyPortNames(std::vector<UsbDeviceInfo>& devs);
     void RecordCanvas(ULONGLONG minGapMs);
     std::wstring m_shownUsbNames;

@@ -687,6 +687,14 @@ void SessionView::Paint(HWND h, HDC mem, int width, int height) const {
     Icons::DrawPower(mem, (bp.left + bp.right) / 2, (bp.top + bp.bottom) / 2, Theme::S(8), RGB(255, 255, 255));
 }
 
+bool SessionView::MapToRemoteClamped(int x, int y, uint16_t& outNormX, uint16_t& outNormY) const {
+    const RECT& r = m_drawnVideoRect;
+    if (r.right - r.left <= 1 || r.bottom - r.top <= 1) return false;
+    const int cx = x < r.left ? r.left : (x >= r.right ? r.right - 1 : x);
+    const int cy = y < r.top ? r.top : (y >= r.bottom ? r.bottom - 1 : y);
+    return MapToRemote(cx, cy, outNormX, outNormY);
+}
+
 bool SessionView::MapToRemote(int x, int y, uint16_t& outNormX, uint16_t& outNormY) const {
     if (!m_cachedBmp || m_qualMenuOpen) return false;
     int w = m_drawnVideoRect.right - m_drawnVideoRect.left;

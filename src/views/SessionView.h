@@ -29,6 +29,7 @@ public:
     void Paint(HWND parent, HDC mem, int width, int height) const;
     std::wstring StatusBarText() const;
     bool HasVideoFrame() const { return m_cachedBmp != nullptr; }
+    bool MapToRemoteClamped(int x, int y, uint16_t& outNormX, uint16_t& outNormY) const;
     bool MapToRemote(int x, int y, uint16_t& outNormX, uint16_t& outNormY) const;
 
     bool IsClickableAt(HWND parent, int x, int y) const;

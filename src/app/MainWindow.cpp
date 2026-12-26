@@ -133,6 +133,32 @@ bool MainWindow::ApplyPortNames(std::vector<UsbDeviceInfo>& devs) {
     return changed;
 }
 
+// bit: 1 left, 2 right, 4 middle. Down events are even steps after LeftDown, releases follow them.
+void MainWindow::PressRemote(HWND h, int bit, uint16_t x, uint16_t y) {
+    RemoteInputEvent ev{};
+    ev.type = static_cast<uint8_t>(static_cast<int>(RemoteInputType::LeftDown) + (bit == 1 ? 0 : bit == 2 ? 2 : 4));
+    ev.x = m_remoteX = x;
+    ev.y = m_remoteY = y;
+    m_remoteHeld |= bit;
+    SetCapture(h);      // the release must reach us even outside the window
+    m_server.SendRemoteInput(ev);
+}
+
+void MainWindow::ReleaseRemote(HWND h, int bit, uint16_t x, uint16_t y) {
+    if (!(m_remoteHeld & bit)) return;
+    m_remoteHeld &= ~bit;
+    RemoteInputEvent ev{};
+    ev.type = static_cast<uint8_t>(static_cast<int>(RemoteInputType::LeftUp) + (bit == 1 ? 0 : bit == 2 ? 2 : 4));
+    ev.x = x;
+    ev.y = y;
+    m_server.SendRemoteInput(ev);
+    if (!m_remoteHeld && GetCapture() == h) ReleaseCapture();
+}
+
+void MainWindow::ReleaseAllRemote(HWND h) {
+    for (int bit = 1; bit <= 4; bit <<= 1) ReleaseRemote(h, bit, m_remoteX, m_remoteY);
+}
+
 void MainWindow::RecordCanvas(ULONGLONG minGapMs) {
     if (!m_server.IsRecordingVideo() || GetTickCount64() - m_lastRecordFrame < minGapMs) return;
     std::vector<BYTE> jpeg;
@@ -551,7 +577,10 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             m_settingsView.OnMouseLeave();
 
             uint16_t nx = 0, ny = 0;
-            if (!m_sessionView.IsClickableAt(h, mx, my) && m_sessionView.MapToRemote(mx, my, nx, ny)) {
+            const bool dragging = m_remoteHeld != 0 && m_sessionView.MapToRemoteClamped(mx, my, nx, ny);
+            if (dragging || (!m_sessionView.IsClickableAt(h, mx, my) && m_sessionView.MapToRemote(mx, my, nx, ny))) {
+                m_remoteX = nx;
+                m_remoteY = ny;
                 RemoteInputEvent ev{};
                 ev.type = static_cast<uint8_t>(RemoteInputType::MouseMove);
                 ev.x = nx;
@@ -642,11 +671,7 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                 uint16_t nx = 0, ny = 0;
                 if (m_sessionView.MapToRemote(mx, my, nx, ny)) {
                     SetFocus(h);
-                    RemoteInputEvent ev{};
-                    ev.type = static_cast<uint8_t>(RemoteInputType::LeftDown);
-                    ev.x = nx;
-                    ev.y = ny;
-                    m_server.SendRemoteInput(ev);
+                    PressRemote(h, 1, nx, ny);
                 }
             }
         }
@@ -654,6 +679,12 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
 
     case WM_LBUTTONUP: {
+        if (m_remoteHeld & 1) {     // the press went to the remote PC, so does the release
+            uint16_t nx = m_remoteX, ny = m_remoteY;
+            m_sessionView.MapToRemoteClamped(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), nx, ny);
+            ReleaseRemote(h, 1, nx, ny);
+            return 0;
+        }
         if (GetCapture() == h) ReleaseCapture();
         int mx = GET_X_LPARAM(lp), my = GET_Y_LPARAM(lp);
         RECT rc;
@@ -772,15 +803,6 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                         m_sessionView.SetRecording(true);
                     }
                 }
-            } else {
-                uint16_t nx = 0, ny = 0;
-                if (m_sessionView.MapToRemote(mx, my, nx, ny)) {
-                    RemoteInputEvent ev{};
-                    ev.type = static_cast<uint8_t>(RemoteInputType::LeftUp);
-                    ev.x = nx;
-                    ev.y = ny;
-                    m_server.SendRemoteInput(ev);
-                }
             }
         }
 
@@ -829,8 +851,13 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        if (m_tabBar.ActiveTab() == T_SESSION) return SendMessageW(h, WM_LBUTTONDOWN, wp, lp);
         break;
     }
+
+    case WM_CAPTURECHANGED:
+        if (reinterpret_cast<HWND>(lp) != h) ReleaseAllRemote(h);
+        break;
 
     case ChatPanel::WM_CHAT_ENTER:
         SendCurrentChatMessage(h);
@@ -911,6 +938,8 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 
     case WM_RBUTTONDOWN:
     case WM_RBUTTONUP:
+    case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDBLCLK:
     case WM_MBUTTONDOWN:
     case WM_MBUTTONUP: {
         int mx = GET_X_LPARAM(lp), my = GET_Y_LPARAM(lp);
@@ -930,16 +959,15 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             }
         }
         if (m_tabBar.ActiveTab() == T_SESSION) {
-            uint16_t nx = 0, ny = 0;
-            if (m_sessionView.MapToRemote(mx, my, nx, ny)) {
-                RemoteInputEvent ev{};
-                ev.x = nx;
-                ev.y = ny;
-                if (m == WM_RBUTTONDOWN) ev.type = static_cast<uint8_t>(RemoteInputType::RightDown);
-                else if (m == WM_RBUTTONUP) ev.type = static_cast<uint8_t>(RemoteInputType::RightUp);
-                else if (m == WM_MBUTTONDOWN) ev.type = static_cast<uint8_t>(RemoteInputType::MiddleDown);
-                else ev.type = static_cast<uint8_t>(RemoteInputType::MiddleUp);
-                m_server.SendRemoteInput(ev);
+            const int bit = (m == WM_RBUTTONDOWN || m == WM_RBUTTONUP || m == WM_RBUTTONDBLCLK) ? 2 : 4;
+            uint16_t nx = m_remoteX, ny = m_remoteY;
+            if (m == WM_RBUTTONUP || m == WM_MBUTTONUP) {
+                if (m_remoteHeld & bit) {
+                    m_sessionView.MapToRemoteClamped(mx, my, nx, ny);
+                    ReleaseRemote(h, bit, nx, ny);
+                }
+            } else if (m_sessionView.MapToRemote(mx, my, nx, ny)) {
+                PressRemote(h, bit, nx, ny);
             }
         }
         return 0;
@@ -1343,6 +1371,7 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
 
     case WM_KILLFOCUS:
+        ReleaseAllRemote(h);
         if (m_tabBar.ActiveTab() == T_SESSION && m_sessionView.HasVideoFrame()) {
             static const uint16_t kMods[] = { VK_MENU, VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN };
             for (uint16_t vk : kMods) {

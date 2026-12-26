@@ -9,6 +9,7 @@
 #include "../core/ConnectionHistory.h"
 #include "../media/ScreenCapture.h"
 #include "../media/FrameCodec.h"
+#include "../input/InputLink.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -838,9 +839,13 @@ void ServerClient::CancelRemoteTransfer(uint32_t transferId) {
 void ServerClient::SendRemoteInput(const RemoteInputEvent& ev) {
     SessionState st = m_sessionState.load();
     if (st != SessionState::ConnectedP2P && st != SessionState::ConnectedRelay) return;
-    if (IsHostMouseLocked()) return;
+    // releases always go through: a dropped one leaves the button or key stuck on the host
+    const RemoteInputType type = static_cast<RemoteInputType>(ev.type);
+    const bool release = type == RemoteInputType::LeftUp || type == RemoteInputType::RightUp ||
+                         type == RemoteInputType::MiddleUp || type == RemoteInputType::KeyUp;
+    if (IsHostMouseLocked() && !release) return;
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_pendingInputs.size() < 64) {
+    if (m_pendingInputs.size() < 64 || release) {
         if (ev.type == static_cast<uint8_t>(RemoteInputType::MouseMove) && !m_pendingInputs.empty() &&
             m_pendingInputs.back().type == static_cast<uint8_t>(RemoteInputType::MouseMove)) {
             m_pendingInputs.back() = ev;
@@ -1107,6 +1112,9 @@ void ServerClient::WorkerLoop() {
         std::string streamPeer;
         bool streamP2p = false;
         bool udpBuffered = false;
+        InputLink::Sender inputSender(static_cast<uint32_t>(GetTickCount64()) | 1u);
+        InputLink::Receiver inputReceiver;
+        ULONGLONG lastInputSend = 0;
         m_streamer.Start();
 
         while (m_running.load()) {
@@ -1193,14 +1201,22 @@ void ServerClient::WorkerLoop() {
                             }
                             OnFrameReceived(std::move(complete));
                         }
-                    } else if (fromHostPeer && n == static_cast<int>(4 + sizeof(RemoteInputEvent)) && memcmp(buf, "INPT", 4) == 0) {
-                        RemoteInputEvent ev{};
-                        memcpy(&ev, buf + 4, sizeof(ev));
-                        RemoteInput::Inject(ev);
-                    } else if (fromHostPeer && n == 8 && memcmp(buf, "VACK", 4) == 0) {
-                        uint32_t seq = 0;
-                        memcpy(&seq, buf + 4, 4);
-                        m_streamer.Ack(seq);
+                    } else if (fromHostPeer && n >= 8 && memcmp(buf, "INP2", 4) == 0) {
+                        uint32_t epoch = 0, seq = 0;
+                        if (inputReceiver.Read(reinterpret_cast<const uint8_t*>(buf), static_cast<size_t>(n), epoch, seq,
+                                               [](const RemoteInputEvent& ev) { RemoteInput::Inject(ev); })) {
+                            BYTE pkt[12];
+                            memcpy(pkt, "IACK", 4);
+                            memcpy(pkt + 4, &epoch, 4);
+                            memcpy(pkt + 8, &seq, 4);
+                            sendto(udpSock, reinterpret_cast<const char*>(pkt), sizeof(pkt), 0,
+                                   reinterpret_cast<const sockaddr*>(&hostPeerAddr), sizeof(hostPeerAddr));
+                        }
+                    } else if (fromViewerPeer && n == 12 && memcmp(buf, "IACK", 4) == 0) {
+                        uint32_t epoch = 0, seq = 0;
+                        memcpy(&epoch, buf + 4, 4);
+                        memcpy(&seq, buf + 8, 4);
+                        inputSender.Ack(epoch, seq);
                     } else if (fromViewerPeer && n >= 4 && memcmp(buf, "HMOU", 4) == 0) {
                         m_hostMouseLockUntil.store(GetTickCount64() + 2000);
                     } else if (fromHostPeer && n >= 5 && memcmp(buf, "QSET", 4) == 0) {
@@ -1445,11 +1461,10 @@ void ServerClient::WorkerLoop() {
                 SessionState st = m_sessionState.load();
                 for (const auto& ev : inputsToSend) {
                     if (st == SessionState::ConnectedP2P && udpSock != INVALID_SOCKET) {
-                        BYTE pkt[4 + sizeof(RemoteInputEvent)];
-                        memcpy(pkt, "INPT", 4);
-                        memcpy(pkt + 4, &ev, sizeof(ev));
-                        sendto(udpSock, reinterpret_cast<const char*>(pkt), sizeof(pkt), 0,
+                        const auto pkt = inputSender.Packet(&ev);
+                        sendto(udpSock, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()), 0,
                             reinterpret_cast<const sockaddr*>(&viewerPeerAddr), sizeof(viewerPeerAddr));
+                        lastInputSend = GetTickCount64();
                     } else if (st == SessionState::ConnectedRelay && !viewerTargetId.empty()) {
                         std::string b64 = Base64Encode(reinterpret_cast<const BYTE*>(&ev), sizeof(ev));
                         std::string imsg = "{\"type\":\"input\",\"target\":\"" + viewerTargetId + "\",\"ev\":\"" + b64 + "\"}\n";
@@ -1457,6 +1472,16 @@ void ServerClient::WorkerLoop() {
                     }
                 }
             }
+            // repeat clicks and keys until the other side confirms them
+            if (m_sessionState.load() != SessionState::ConnectedP2P) {
+                inputSender.Clear();
+            } else if (inputSender.Waiting() && udpSock != INVALID_SOCKET && GetTickCount64() - lastInputSend >= 40) {
+                const auto pkt = inputSender.Packet(nullptr);
+                sendto(udpSock, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()), 0,
+                       reinterpret_cast<const sockaddr*>(&viewerPeerAddr), sizeof(viewerPeerAddr));
+                lastInputSend = GetTickCount64();
+            }
+
             if (!pendingDisc.empty()) {
                 std::string dreq = "{\"type\":\"disconnect\",\"target\":\"" + pendingDisc + "\"}\n";
                 if (!tls.SendAll(dreq.c_str(), dreq.size())) break;
