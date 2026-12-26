@@ -41,6 +41,10 @@ private:
     bool m_wasMaximized = false;
     ULONGLONG m_fsBarHideAt = 0;
     bool m_panelOpenBeforeFs = false;
+    bool ApplyPortNames(std::vector<UsbDeviceInfo>& devs);
+    void RecordCanvas(ULONGLONG minGapMs);
+    std::wstring m_shownUsbNames;
+    ULONGLONG m_lastNameCheck = 0, m_lastRefreshAsk = 0, m_lastRecordFrame = 0;
     std::atomic<DWORD> m_selfClipSeq{ 0 };
     std::string m_currentOutgoingId;
     WINDOWPLACEMENT m_savedPlacement{};

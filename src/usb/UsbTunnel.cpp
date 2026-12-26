@@ -552,6 +552,9 @@ HANDLE UsbHostBridge::OpenVBoxUsbDevice(uint16_t vid, uint16_t pid, const std::w
                     continue;
                 }
             }
+            // several captured phones all look like 80EE:CAFE: take the right one
+            uint16_t realVid = 0, realPid = 0;
+            if (UsbEnumerator::RealId(devInfo.DevInst, realVid, realPid) && (realVid != vid || realPid != pid)) continue;
             std::wstring lower = detail->DevicePath;
             for (wchar_t& ch : lower) ch = towlower(ch);
             bool alreadyUsed = false;

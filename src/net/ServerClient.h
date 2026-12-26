@@ -13,6 +13,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "../media/VideoStreamer.h"
 #include "../input/RemoteInput.h"
 #include "../media/AudioEngine.h"
 #include "../media/SessionRecorder.h"
@@ -101,7 +102,10 @@ public:
     std::string MyRawId() const;
     std::string HostViewerId() const;
     std::wstring PeerName() const;
-    bool CopyLatestFrame(std::vector<BYTE>& outJpeg) const;
+    std::vector<std::vector<BYTE>> TakeFrames();
+    void RequestVideoRefresh();
+    bool IsRecordingVideo() const { return m_recorder.IsRecording(); }
+    void RecordVideoFrame(const std::vector<BYTE>& jpeg) { m_recorder.PushVideoFrame(jpeg.data(), jpeg.size()); }
     std::string TakeIncomingFromRaw();
     static std::wstring FormatId(const std::string& raw);
 
@@ -175,7 +179,10 @@ private:
     UsbViewerBridge m_usbViewer;
     UsbHostBridge m_usbHost;
     mutable std::mutex m_frameMutex;
-    std::vector<BYTE> m_latestFrame;
+    std::vector<std::vector<BYTE>> m_frameQueue;    // guarded by m_frameMutex
+    std::atomic<uint32_t> m_videoAck{ 0 };          // highest received sequence still to be acknowledged
+    std::atomic<bool> m_videoRefresh{ false };
+    VideoStreamer m_streamer;
     std::thread m_thread;
 };
 

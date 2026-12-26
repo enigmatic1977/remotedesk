@@ -113,6 +113,35 @@ bool IsUsbManualOff(uint16_t vid, uint16_t pid) {
 
 } // namespace
 
+// Device Manager port names: from this PC once the phone is attached, remembered afterwards
+bool MainWindow::ApplyPortNames(std::vector<UsbDeviceInfo>& devs) {
+    std::wstring shown;
+    for (auto& d : devs) {
+        std::wstring port;
+        if (d.attached) port = UsbEnumerator::LocalPortName(d.vid, d.pid);
+        if (!port.empty()) {
+            UsbEnumerator::LearnName(d.vid, d.pid, port);
+            d.name = port;
+        } else if (d.attached || d.name.rfind(L"USB Device (", 0) == 0) {
+            const std::wstring learned = UsbEnumerator::LearnedName(d.vid, d.pid);
+            if (!learned.empty()) d.name = learned;
+        }
+        shown += d.instanceId + L"=" + d.name + L";";
+    }
+    const bool changed = shown != m_shownUsbNames;
+    m_shownUsbNames = shown;
+    return changed;
+}
+
+void MainWindow::RecordCanvas(ULONGLONG minGapMs) {
+    if (!m_server.IsRecordingVideo() || GetTickCount64() - m_lastRecordFrame < minGapMs) return;
+    std::vector<BYTE> jpeg;
+    if (m_sessionView.SnapshotJpeg(jpeg)) {
+        m_lastRecordFrame = GetTickCount64();
+        m_server.RecordVideoFrame(jpeg);
+    }
+}
+
 bool MainWindow::Create(HINSTANCE hInst, int nShow) {
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -1132,10 +1161,16 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case ServerClient::WM_VIDEO_FRAME: {
         SessionState st = m_server.CurrentSessionState();
         if (st == SessionState::ConnectedP2P || st == SessionState::ConnectedRelay) {
-            std::vector<BYTE> frame;
-            if (m_server.CopyLatestFrame(frame)) {
+            const auto packets = m_server.TakeFrames();
+            if (!packets.empty()) {
                 bool hadFrame = m_sessionView.HasVideoFrame();
-                m_sessionView.SetFrame(std::move(frame));
+                const auto applied = m_sessionView.ApplyFrames(packets);
+                if (applied.needRefresh && GetTickCount64() - m_lastRefreshAsk > 1000) {
+                    m_lastRefreshAsk = GetTickCount64();
+                    m_server.RequestVideoRefresh();
+                }
+                if (!applied.changed) return 0;
+                RecordCanvas(66);
                 CheckFullscreenBarTimeout(h);
                 if (m_tabBar.ActiveTab() == T_SESSION) {
                     if (!hadFrame && m_sessionView.HasVideoFrame()) {
@@ -1149,6 +1184,16 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
 
     case WM_TIMER:
+        RecordCanvas(500);      // a still screen sends nothing, the video still needs frames
+        if (GetTickCount64() - m_lastNameCheck > 2000) {
+            m_lastNameCheck = GetTickCount64();
+            auto devs = m_server.GetRemoteUsbDevices();
+            // the COM port shows up a few seconds after the device is attached
+            if (ApplyPortNames(devs)) {
+                m_sessionView.Panel().SetUsbDevices(devs);
+                InvalidateRect(h, nullptr, FALSE);
+            }
+        }
         if (wp == TIMER_STATUS_ANIM) {
             if (!m_isFullscreen) {
                 m_statusBar.Tick();
@@ -1229,6 +1274,7 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 
     case ServerClient::WM_USB_DEVICES: {
         auto devs = m_server.GetRemoteUsbDevices();
+        ApplyPortNames(devs);
         m_sessionView.Panel().SetUsbDevices(devs);
         for (auto it = m_autoTriggeredUsbIds.begin(); it != m_autoTriggeredUsbIds.end(); ) {
             bool stillPresent = false;

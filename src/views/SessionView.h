@@ -17,7 +17,9 @@ public:
     const ChatPanel& Panel() const { return m_chatPanel; }
     void SetSession(const std::wstring& targetId, SessionState state);
     void SetState(SessionState state);
-    void SetFrame(std::vector<BYTE>&& jpeg);
+    struct FrameResult { bool changed = false; bool needRefresh = false; };
+    FrameResult ApplyFrames(const std::vector<std::vector<BYTE>>& packets);
+    bool SnapshotJpeg(std::vector<BYTE>& outJpeg) const;   // for the recorder
     void SetFullscreen(bool fullscreen);
     bool IsFullscreen() const { return m_fullscreen; }
     void SetFullscreenBarVisible(bool visible);
@@ -70,6 +72,7 @@ private:
 
     std::wstring m_targetId;
     SessionState m_state = SessionState::Idle;
+    uint32_t m_lastSeq = 0;
     HBITMAP m_cachedBmp = nullptr;
     int m_cachedW = 0;
     int m_cachedH = 0;

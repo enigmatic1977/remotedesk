@@ -28,6 +28,10 @@ class UsbEnumerator {
 public:
     static void SetArmedFilters(std::vector<uint32_t> keys);
     static std::vector<UsbDeviceInfo> EnumerateExternal();
+    static bool RealId(DWORD devInst, uint16_t& vid, uint16_t& pid);
+    static std::wstring LocalPortName(uint16_t vid, uint16_t pid);
+    static std::wstring LearnedName(uint16_t vid, uint16_t pid);
+    static void LearnName(uint16_t vid, uint16_t pid, const std::wstring& portName);
     static HDEVNOTIFY RegisterHotplug(HWND hwnd);
     static void UnregisterHotplug(HDEVNOTIFY notify);
 };

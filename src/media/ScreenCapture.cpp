@@ -36,49 +36,14 @@ void ScreenCapture::Shutdown() {
     }
 }
 
-bool ScreenCapture::CaptureJpeg(std::vector<BYTE>& outJpeg, ULONG quality, int maxWidth) {
+bool ScreenCapture::EncodeJpeg(const void* pixels, int width, int height, int stride, ULONG quality, std::vector<BYTE>& outJpeg) {
     outJpeg.clear();
-    int srcW = GetSystemMetrics(SM_CXSCREEN);
-    int srcH = GetSystemMetrics(SM_CYSCREEN);
-    if (srcW <= 0 || srcH <= 0) return false;
-
-    int dstW = srcW;
-    int dstH = srcH;
-    if (maxWidth > 0 && srcW > maxWidth) {
-        dstW = maxWidth;
-        dstH = (srcH * maxWidth) / srcW;
-        if (dstH < 1) dstH = 1;
-    }
-
-    HDC screenDc = GetDC(nullptr);
-    HDC memDc = CreateCompatibleDC(screenDc);
-    HBITMAP bmp = CreateCompatibleBitmap(screenDc, dstW, dstH);
-    HGDIOBJ oldBmp = SelectObject(memDc, bmp);
-
-    if (dstW == srcW && dstH == srcH) {
-        BitBlt(memDc, 0, 0, dstW, dstH, screenDc, 0, 0, SRCCOPY);
-    } else {
-        SetStretchBltMode(memDc, HALFTONE);
-        SetBrushOrgEx(memDc, 0, 0, nullptr);
-        StretchBlt(memDc, 0, 0, dstW, dstH, screenDc, 0, 0, srcW, srcH, SRCCOPY);
-    }
-
-    SelectObject(memDc, oldBmp);
-    DeleteDC(memDc);
-    ReleaseDC(nullptr, screenDc);
-
-    Gdiplus::Bitmap gdipBmp(bmp, nullptr);
     CLSID clsid{};
-    if (!GetJpegEncoderClsid(&clsid)) {
-        DeleteObject(bmp);
-        return false;
-    }
-
+    if (!pixels || width <= 0 || height <= 0 || !GetJpegEncoderClsid(&clsid)) return false;
+    Gdiplus::Bitmap image(width, height, stride, PixelFormat32bppRGB,
+                          static_cast<BYTE*>(const_cast<void*>(pixels)));
     IStream* stream = nullptr;
-    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || !stream) {
-        DeleteObject(bmp);
-        return false;
-    }
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || !stream) return false;
 
     Gdiplus::EncoderParameters params{};
     params.Count = 1;
@@ -87,23 +52,19 @@ bool ScreenCapture::CaptureJpeg(std::vector<BYTE>& outJpeg, ULONG quality, int m
     params.Parameter[0].NumberOfValues = 1;
     params.Parameter[0].Value = &quality;
 
-    bool ok = (gdipBmp.Save(stream, &clsid, &params) == Gdiplus::Ok);
+    bool ok = image.Save(stream, &clsid, &params) == Gdiplus::Ok;
     if (ok) {
         STATSTG st{};
-        if (SUCCEEDED(stream->Stat(&st, STATFLAG_NONAME)) && st.cbSize.QuadPart > 0 && st.cbSize.QuadPart < 16 * 1024 * 1024) {
-            size_t total = static_cast<size_t>(st.cbSize.QuadPart);
-            outJpeg.resize(total);
+        ok = SUCCEEDED(stream->Stat(&st, STATFLAG_NONAME)) && st.cbSize.QuadPart > 0 && st.cbSize.QuadPart < 16 * 1024 * 1024;
+        if (ok) {
+            outJpeg.resize(static_cast<size_t>(st.cbSize.QuadPart));
             LARGE_INTEGER zero{};
             stream->Seek(zero, STREAM_SEEK_SET, nullptr);
-            ULONG readBytes = 0;
-            ok = SUCCEEDED(stream->Read(outJpeg.data(), static_cast<ULONG>(total), &readBytes)) && readBytes == total;
-        } else {
-            ok = false;
+            ULONG got = 0;
+            ok = SUCCEEDED(stream->Read(outJpeg.data(), static_cast<ULONG>(outJpeg.size()), &got)) && got == outJpeg.size();
         }
     }
-
     stream->Release();
-    DeleteObject(bmp);
     return ok;
 }
 
@@ -170,7 +131,8 @@ void ScreenCapture::DrawBitmap(HDC dc, const RECT& targetRect, HBITMAP bmp, int 
     if (drawW == imgW && drawH == imgH) {
         BitBlt(dc, drawX, drawY, drawW, drawH, srcDc, 0, 0, SRCCOPY);
     } else {
-        SetStretchBltMode(dc, COLORONCOLOR);
+        SetStretchBltMode(dc, HALFTONE);    // smooth text when the picture is scaled
+        SetBrushOrgEx(dc, 0, 0, nullptr);
         StretchBlt(dc, drawX, drawY, drawW, drawH, srcDc, 0, 0, imgW, imgH, SRCCOPY);
     }
 

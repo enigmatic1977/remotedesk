@@ -1,4 +1,5 @@
 #include "SessionView.h"
+#include "../media/FrameCodec.h"
 #include "../core/Theme.h"
 #include "../core/Localization.h"
 #include "../media/ScreenCapture.h"
@@ -10,6 +11,7 @@ SessionView::~SessionView() {
 }
 
 void SessionView::ClearFrame() {
+    m_lastSeq = 0;
     if (m_cachedBmp) {
         DeleteObject(m_cachedBmp);
         m_cachedBmp = nullptr;
@@ -40,15 +42,64 @@ void SessionView::SetState(SessionState state) {
     }
 }
 
-void SessionView::SetFrame(std::vector<BYTE>&& jpeg) {
-    int w = 0, h = 0;
-    HBITMAP bmp = ScreenCapture::DecodeJpegToBitmap(jpeg.data(), jpeg.size(), w, h);
-    if (bmp) {
-        ClearFrame();
-        m_cachedBmp = bmp;
-        m_cachedW = w;
-        m_cachedH = h;
+SessionView::FrameResult SessionView::ApplyFrames(const std::vector<std::vector<BYTE>>& packets) {
+    FrameResult result;
+    HDC screen = GetDC(nullptr);
+    HDC canvas = CreateCompatibleDC(screen);
+    HDC part = CreateCompatibleDC(screen);
+    for (const auto& packet : packets) {
+        FrameCodec::PacketHeader h{};
+        if (packet.size() < sizeof(h)) continue;
+        memcpy(&h, packet.data(), sizeof(h));
+        // late UDP packet: it must not paint over newer content
+        if (m_lastSeq && h.seq <= m_lastSeq && m_lastSeq - h.seq < 1000) continue;
+        if (!FrameCodec::Parse(packet, h, [](const FrameCodec::RectHeader&, const uint8_t*) {})) continue;
+        if (m_lastSeq && h.seq != m_lastSeq + 1) result.needRefresh = true;
+        m_lastSeq = h.seq;
+        if (!m_cachedBmp || m_cachedW != h.width || m_cachedH != h.height) {
+            if (!h.rects) { result.needRefresh = true; continue; }
+            if (m_cachedBmp) DeleteObject(m_cachedBmp);
+            m_cachedBmp = CreateCompatibleBitmap(screen, h.width, h.height);
+            if (!m_cachedBmp) continue;
+            m_cachedW = h.width;
+            m_cachedH = h.height;
+            HGDIOBJ old = SelectObject(canvas, m_cachedBmp);
+            PatBlt(canvas, 0, 0, h.width, h.height, BLACKNESS);
+            SelectObject(canvas, old);
+            if (!(h.flags & FrameCodec::kFull)) result.needRefresh = true;
+        }
+        HGDIOBJ old = SelectObject(canvas, m_cachedBmp);
+        FrameCodec::Parse(packet, h, [&](const FrameCodec::RectHeader& r, const uint8_t* jpeg) {
+            int w = 0, ht = 0;
+            HBITMAP bmp = ScreenCapture::DecodeJpegToBitmap(jpeg, r.length, w, ht);
+            if (!bmp) { result.needRefresh = true; return; }
+            HGDIOBJ oldPart = SelectObject(part, bmp);
+            BitBlt(canvas, r.x, r.y, r.w, r.h, part, 0, 0, SRCCOPY);
+            SelectObject(part, oldPart);
+            DeleteObject(bmp);
+            result.changed = true;
+        });
+        SelectObject(canvas, old);
     }
+    DeleteDC(part);
+    DeleteDC(canvas);
+    ReleaseDC(nullptr, screen);
+    return result;
+}
+
+bool SessionView::SnapshotJpeg(std::vector<BYTE>& outJpeg) const {
+    if (!m_cachedBmp || m_cachedW <= 0 || m_cachedH <= 0) return false;
+    std::vector<uint32_t> pixels(static_cast<size_t>(m_cachedW) * m_cachedH);
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = m_cachedW;
+    bmi.bmiHeader.biHeight = -m_cachedH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    HDC screen = GetDC(nullptr);
+    const bool ok = GetDIBits(screen, m_cachedBmp, 0, m_cachedH, pixels.data(), &bmi, DIB_RGB_COLORS) == m_cachedH;
+    ReleaseDC(nullptr, screen);
+    return ok && ScreenCapture::EncodeJpeg(pixels.data(), m_cachedW, m_cachedH, m_cachedW * 4, 85, outJpeg);
 }
 
 void SessionView::SetFullscreen(bool fullscreen) {

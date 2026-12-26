@@ -2,19 +2,17 @@
 #include <setupapi.h>
 #include <cfgmgr32.h>
 #include <dbt.h>
+#include <winioctl.h>
+#include <usbiodef.h>
+#include <usbioctl.h>
 #include <algorithm>
 #include <cstdio>
 #include <cwchar>
 #include <mutex>
-#include <unordered_map>
 
 namespace {
-std::mutex g_nameCacheMutex;
-std::unordered_map<std::wstring, std::wstring> g_origNames;
 std::mutex g_armMutex;
 std::vector<uint32_t> g_armed;
-std::unordered_map<std::wstring, uint32_t> g_locToVidPid;
-std::unordered_map<uint32_t, std::wstring> g_nameByVidPid;
 // GUID_DEVINTERFACE_USB_DEVICE {A5DCBF10-6530-11D2-901F-00C04FB951ED}
 constexpr GUID kGuidUsbDevice = { 0xA5DCBF10, 0x6530, 0x11D2, { 0x90, 0x1F, 0x00, 0xC0, 0x4F, 0xB9, 0x51, 0xED } };
 
@@ -73,7 +71,117 @@ bool IsStandardHidInput(const std::wstring& service, const std::wstring& name) {
     }
     return false;
 }
+constexpr GUID kGuidPortsClass = { 0x4D36E978, 0xE325, 0x11CE, { 0xBF, 0xC1, 0x08, 0x00, 0x2B, 0xE1, 0x03, 0x18 } };
+constexpr GUID kGuidUsbHub = { 0xF18A0E88, 0xC30C, 0x11D0, { 0x88, 0x15, 0x00, 0xA0, 0xC9, 0x06, 0xBE, 0xD8 } };
+constexpr wchar_t kNameKey[] = L"Software\\RemoteDesk\\UsbNames";
+
+std::wstring NodeText(DEVINST node, ULONG prop) {
+    wchar_t buf[512]{};
+    ULONG size = sizeof(buf) - sizeof(wchar_t);
+    return CM_Get_DevNode_Registry_PropertyW(node, prop, nullptr, buf, &size, 0) == CR_SUCCESS ? std::wstring(buf) : L"";
+}
+
+// The "Ports (COM & LPT)" name under a USB device; a diagnostic port wins over the others
+std::wstring PortNameBelow(DEVINST node, int depth) {
+    std::wstring first;
+    if (_wcsicmp(NodeText(node, CM_DRP_CLASS).c_str(), L"Ports") == 0) first = NodeText(node, CM_DRP_FRIENDLYNAME);
+    DEVINST child = 0;
+    if (depth < 3 && CM_Get_Child(&child, node, 0) == CR_SUCCESS) {
+        do {
+            std::wstring n = PortNameBelow(child, depth + 1);
+            if (n.find(L"Diag") != std::wstring::npos) return n;
+            if (first.empty()) first = n;
+        } while (CM_Get_Sibling(&child, child, 0) == CR_SUCCESS);
+    }
+    return first;
+}
+
+std::wstring VendorName(uint16_t vid, uint16_t pid) {
+    if (vid == 0x1782 && pid == 0x4D00) return L"SPRD U2S Diag";
+    if (vid == 0x0E8D && pid == 0x2000) return L"MediaTek PreLoader USB VCOM";
+    if (vid == 0x0E8D && pid == 0x0003) return L"MediaTek USB Port";
+    if (vid == 0x05C6 && pid == 0x9008) return L"Qualcomm HS-USB QDLoader 9008";
+    wchar_t fb[64]{};
+    swprintf(fb, 64, L"USB Device (%04X:%04X)", vid, pid);
+    return fb;
+}
 } // namespace
+
+// Vendor / product id as reported by the hub: true also while VirtualBox shows the device as 80EE:CAFE
+bool UsbEnumerator::RealId(DWORD devInst, uint16_t& vid, uint16_t& pid) {
+    DEVINST parent = 0;
+    wchar_t parentId[MAX_DEVICE_ID_LEN]{};
+    ULONG port = 0, size = sizeof(port);
+    if (CM_Get_DevNode_Registry_PropertyW(devInst, CM_DRP_ADDRESS, nullptr, &port, &size, 0) != CR_SUCCESS ||
+        CM_Get_Parent(&parent, devInst, 0) != CR_SUCCESS ||
+        CM_Get_Device_IDW(parent, parentId, MAX_DEVICE_ID_LEN, 0) != CR_SUCCESS) return false;
+    HDEVINFO hubs = SetupDiGetClassDevsW(&kGuidUsbHub, parentId, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (hubs == INVALID_HANDLE_VALUE) return false;
+    bool ok = false;
+    SP_DEVICE_INTERFACE_DATA iface{};
+    iface.cbSize = sizeof(iface);
+    if (SetupDiEnumDeviceInterfaces(hubs, nullptr, &kGuidUsbHub, 0, &iface)) {
+        DWORD need = 0;
+        SetupDiGetDeviceInterfaceDetailW(hubs, &iface, nullptr, 0, &need, nullptr);
+        std::vector<BYTE> buf(need + sizeof(wchar_t));
+        auto* detail = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(buf.data());
+        detail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
+        if (need && SetupDiGetDeviceInterfaceDetailW(hubs, &iface, detail, need, nullptr, nullptr)) {
+            HANDLE hub = CreateFileW(detail->DevicePath, GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (hub != INVALID_HANDLE_VALUE) {
+                BYTE out[sizeof(USB_NODE_CONNECTION_INFORMATION_EX) + 30 * sizeof(USB_PIPE_INFO)]{};
+                auto* info = reinterpret_cast<USB_NODE_CONNECTION_INFORMATION_EX*>(out);
+                info->ConnectionIndex = port;
+                DWORD got = 0;
+                if (DeviceIoControl(hub, IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX, info, sizeof(out), info, sizeof(out), &got, nullptr) &&
+                    info->DeviceDescriptor.idVendor != 0) {
+                    vid = info->DeviceDescriptor.idVendor;
+                    pid = info->DeviceDescriptor.idProduct;
+                    ok = true;
+                }
+                CloseHandle(hub);
+            }
+        }
+    }
+    SetupDiDestroyDeviceInfoList(hubs);
+    return ok;
+}
+
+std::wstring UsbEnumerator::LearnedName(uint16_t vid, uint16_t pid) {
+    wchar_t value[16]{}, name[256]{};
+    swprintf(value, 16, L"%04X:%04X", vid, pid);
+    DWORD size = sizeof(name) - sizeof(wchar_t);
+    if (RegGetValueW(HKEY_CURRENT_USER, kNameKey, value, RRF_RT_REG_SZ, nullptr, name, &size) != ERROR_SUCCESS) return L"";
+    return name;
+}
+
+// Remembers a Device Manager port name (without its "(COMn)") for this exact vendor / product id
+void UsbEnumerator::LearnName(uint16_t vid, uint16_t pid, const std::wstring& portName) {
+    const std::wstring name = portName.substr(0, portName.rfind(L" (COM"));
+    if (name.empty() || name == LearnedName(vid, pid)) return;
+    wchar_t value[16]{};
+    swprintf(value, 16, L"%04X:%04X", vid, pid);
+    RegSetKeyValueW(HKEY_CURRENT_USER, kNameKey, value, REG_SZ, name.c_str(),
+                    static_cast<DWORD>((name.size() + 1) * sizeof(wchar_t)));
+}
+
+// Port name of a device present on this PC (on the viewer: of the tunnelled phone)
+std::wstring UsbEnumerator::LocalPortName(uint16_t vid, uint16_t pid) {
+    std::wstring result;
+    HDEVINFO ports = SetupDiGetClassDevsW(&kGuidPortsClass, nullptr, nullptr, DIGCF_PRESENT);
+    if (ports == INVALID_HANDLE_VALUE) return result;
+    SP_DEVINFO_DATA dev{};
+    dev.cbSize = sizeof(dev);
+    for (DWORD i = 0; SetupDiEnumDeviceInfo(ports, i, &dev); ++i) {
+        wchar_t inst[512]{};
+        uint16_t v = 0, p = 0;
+        if (!SetupDiGetDeviceInstanceIdW(ports, &dev, inst, 511, nullptr) || !ParseVidPid(inst, v, p) || v != vid || p != pid) continue;
+        std::wstring n = GetDevRegProp(ports, dev, SPDRP_FRIENDLYNAME);
+        if (result.empty() || n.find(L"Diag") != std::wstring::npos) result = n;
+    }
+    SetupDiDestroyDeviceInfoList(ports);
+    return result;
+}
 
 void UsbEnumerator::SetArmedFilters(std::vector<uint32_t> keys) {
     std::lock_guard<std::mutex> lk(g_armMutex);
@@ -95,32 +203,20 @@ std::vector<UsbDeviceInfo> UsbEnumerator::EnumerateExternal() {
         uint16_t vid = 0, pid = 0;
         if (!ParseVidPid(instId, vid, pid)) continue;
 
-        std::wstring loc = GetDevRegProp(info, dev, SPDRP_LOCATION_INFORMATION);
         bool preArmed = false;
         if (vid == 0x80EE && pid == 0xCAFE) {
-            uint32_t key = 0;
+            uint16_t rv = 0, rp = 0;
+            const bool known = RealId(dev.DevInst, rv, rp);
+            uint32_t key = (static_cast<uint32_t>(rv) << 16) | rp;
             {
                 std::lock_guard<std::mutex> lk(g_armMutex);
-                if (!loc.empty()) {
-                    auto it = g_locToVidPid.find(loc);
-                    if (it != g_locToVidPid.end()) {
-                        uint32_t cand = it->second;
-                        if (std::find(g_armed.begin(), g_armed.end(), cand) != g_armed.end()) {
-                            key = cand;
-                        }
-                    }
-                }
-                if (key == 0 && g_armed.size() == 1) {
-                    key = g_armed[0];
-                }
+                if (!known && g_armed.size() == 1) key = g_armed[0];
+                if (std::find(g_armed.begin(), g_armed.end(), key) == g_armed.end()) key = 0;
             }
             if (key == 0) continue;
             vid = static_cast<uint16_t>(key >> 16);
             pid = static_cast<uint16_t>(key & 0xFFFF);
             preArmed = true;
-        } else if (!loc.empty()) {
-            std::lock_guard<std::mutex> lk(g_armMutex);
-            g_locToVidPid[loc] = (static_cast<uint32_t>(vid) << 16) | pid;
         }
 
         std::wstring service = GetDevRegProp(info, dev, SPDRP_SERVICE);
@@ -156,31 +252,15 @@ std::vector<UsbDeviceInfo> UsbEnumerator::EnumerateExternal() {
         }
         if (IsInternalHub(service, name)) continue;
 
-        {
-            uint32_t vpKey = (static_cast<uint32_t>(vid) << 16) | pid;
-            std::lock_guard<std::mutex> lk(g_nameCacheMutex);
-            bool isVBox = (_wcsicmp(service.c_str(), L"VBoxUSB") == 0) ||
-                          (name.find(L"VirtualBox USB") != std::wstring::npos);
-            if (isVBox) {
-                auto it = g_origNames.find(instId);
-                if (it != g_origNames.end() && !it->second.empty()) {
-                    name = it->second;
-                } else {
-                    auto vit = g_nameByVidPid.find(vpKey);
-                    if (vit != g_nameByVidPid.end() && !vit->second.empty()) {
-                        name = vit->second;
-                    } else if (vid == 0x1782 && pid == 0x4D00) {
-                        // Captured before Windows ever showed it under its own name
-                        name = L"SPRD U2S Diag";
-                    } else if (vid != 0x80EE) {
-                        wchar_t fb[64]{};
-                        _snwprintf_s(fb, _countof(fb), _TRUNCATE, L"USB Device (%04X:%04X)", vid, pid);
-                        name = fb;
-                    }
-                }
-            } else {
-                g_origNames[instId] = name;
-                g_nameByVidPid[vpKey] = name;
+        // Names are tied to the exact vendor / product id, never to the USB socket
+        if (preArmed || _wcsicmp(service.c_str(), L"VBoxUSB") == 0 || name.find(L"VirtualBox USB") != std::wstring::npos) {
+            std::wstring learned = LearnedName(vid, pid);
+            name = learned.empty() ? VendorName(vid, pid) : learned;
+        } else {
+            std::wstring port = PortNameBelow(dev.DevInst, 0);
+            if (!port.empty()) {
+                LearnName(vid, pid, port);
+                name = port;
             }
         }
 

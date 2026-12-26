@@ -8,6 +8,7 @@
 #include "../core/SessionLog.h"
 #include "../core/ConnectionHistory.h"
 #include "../media/ScreenCapture.h"
+#include "../media/FrameCodec.h"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -48,6 +49,7 @@ struct FrameAssembler {
         if (hdr.chunkCount == 0 || hdr.chunkIndex >= hdr.chunkCount) return false;
         if (hdr.totalSize == 0 || hdr.totalSize > 8 * 1024 * 1024) return false;
 
+        if (frameId != 0 && hdr.frameId < frameId && frameId - hdr.frameId < 1000) return false;
         if (hdr.frameId != frameId) {
             frameId = hdr.frameId;
             chunkCount = hdr.chunkCount;
@@ -596,12 +598,13 @@ void ServerClient::Stop() {
     if (m_thread.joinable()) {
         m_thread.join();
     }
+    m_streamer.Stop();
 }
 
 void ServerClient::ConnectToPeer(const std::string& rawTargetId) {
     {
         std::lock_guard<std::mutex> lock(m_frameMutex);
-        m_latestFrame.clear();
+        m_frameQueue.clear();
     }
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -625,7 +628,7 @@ void ServerClient::DisconnectSession() {
     }
     {
         std::lock_guard<std::mutex> lock(m_frameMutex);
-        m_latestFrame.clear();
+        m_frameQueue.clear();
     }
     m_fileTransfer.Reset();
     m_audio.StopPlayback();
@@ -889,21 +892,29 @@ std::string ServerClient::MyRawId() const {
     return m_rawId;
 }
 
-bool ServerClient::CopyLatestFrame(std::vector<BYTE>& outJpeg) const {
+std::vector<std::vector<BYTE>> ServerClient::TakeFrames() {
     std::lock_guard<std::mutex> lock(m_frameMutex);
-    if (m_latestFrame.empty()) return false;
-    outJpeg = m_latestFrame;
-    return true;
+    std::vector<std::vector<BYTE>> out;
+    out.swap(m_frameQueue);
+    return out;
 }
 
-void ServerClient::OnFrameReceived(std::vector<BYTE>&& jpeg) {
-    if (jpeg.empty()) return;
-    if (m_recorder.IsRecording()) {
-        m_recorder.PushVideoFrame(jpeg.data(), jpeg.size());
-    }
+void ServerClient::RequestVideoRefresh() {
+    m_videoRefresh.store(true);
+}
+
+void ServerClient::OnFrameReceived(std::vector<BYTE>&& packet) {
+    FrameCodec::PacketHeader h{};
+    if (packet.size() < sizeof(h)) return;
+    memcpy(&h, packet.data(), sizeof(h));
+    if (h.rects) m_videoAck.store(h.seq);
     {
         std::lock_guard<std::mutex> lock(m_frameMutex);
-        m_latestFrame = std::move(jpeg);
+        if (m_frameQueue.size() >= 256) {   // the window is not keeping up
+            m_frameQueue.clear();
+            m_videoRefresh.store(true);
+        }
+        m_frameQueue.push_back(std::move(packet));
     }
     if (m_notifyHwnd && IsWindow(m_notifyHwnd)) {
         PostMessageW(m_notifyHwnd, WM_VIDEO_FRAME, 0, 0);
@@ -1083,7 +1094,6 @@ void ServerClient::WorkerLoop() {
         bool hasViewerExpectedLan = false;
         std::string viewerTargetId;
         uint32_t nextFrameId = 1;
-        auto lastFrameSent = std::chrono::steady_clock::now();
         auto lastFrameRecv = std::chrono::steady_clock::now();
         auto lastPeerReconnTry = std::chrono::steady_clock::now();
         auto peerLostStart = std::chrono::steady_clock::now();
@@ -1094,7 +1104,17 @@ void ServerClient::WorkerLoop() {
         auto lastP2pKeep = std::chrono::steady_clock::now();
         m_hostUseP2P.store(false);
 
+        std::string streamPeer;
+        bool streamP2p = false;
+        bool udpBuffered = false;
+        m_streamer.Start();
+
         while (m_running.load()) {
+            if (udpSock != INVALID_SOCKET && !udpBuffered) {
+                int size = 2 * 1024 * 1024;   // bursts of screen data
+                setsockopt(udpSock, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&size), sizeof(size));
+                udpBuffered = true;
+            }
             // Drain incoming UDP packets (P2P pings and video frame chunks)
             if (udpSock != INVALID_SOCKET) {
                 for (int i = 0; i < 512; ++i) {
@@ -1177,6 +1197,10 @@ void ServerClient::WorkerLoop() {
                         RemoteInputEvent ev{};
                         memcpy(&ev, buf + 4, sizeof(ev));
                         RemoteInput::Inject(ev);
+                    } else if (fromHostPeer && n == 8 && memcmp(buf, "VACK", 4) == 0) {
+                        uint32_t seq = 0;
+                        memcpy(&seq, buf + 4, 4);
+                        m_streamer.Ack(seq);
                     } else if (fromViewerPeer && n >= 4 && memcmp(buf, "HMOU", 4) == 0) {
                         m_hostMouseLockUntil.store(GetTickCount64() + 2000);
                     } else if (fromHostPeer && n >= 5 && memcmp(buf, "QSET", 4) == 0) {
@@ -1199,6 +1223,25 @@ void ServerClient::WorkerLoop() {
                 if (peer.empty() && !loggedPeer.empty()) SessionLog::Write("peer " + loggedPeer + " disconnected");
                 else if (!peer.empty() && peer != loggedPeer) SessionLog::Write("peer " + peer + " connected");
                 loggedPeer = peer;
+            }
+
+            if (!hostMode && !viewerTargetId.empty()) {
+                const uint32_t ack = m_videoAck.exchange(0);
+                const bool refresh = m_videoRefresh.exchange(false);
+                if (ack && m_sessionState.load() == SessionState::ConnectedP2P && udpSock != INVALID_SOCKET) {
+                    BYTE pkt[8];
+                    memcpy(pkt, "VACK", 4);
+                    memcpy(pkt + 4, &ack, 4);
+                    sendto(udpSock, reinterpret_cast<const char*>(pkt), sizeof(pkt), 0,
+                           reinterpret_cast<const sockaddr*>(&viewerPeerAddr), sizeof(viewerPeerAddr));
+                } else if (ack) {
+                    std::lock_guard<std::mutex> lock(m_mutex);
+                    m_pendingFileCtrl.push_back("__RD_VACK__:" + std::to_string(ack));
+                }
+                if (refresh) {
+                    std::lock_guard<std::mutex> lock(m_mutex);
+                    m_pendingFileCtrl.push_back("__RD_VREF__");
+                }
             }
 
             // Send queued control messages and remote input events
@@ -1651,6 +1694,14 @@ void ServerClient::WorkerLoop() {
                         std::vector<BYTE> raw = Base64Decode(b64);
                         std::string utf8(raw.begin(), raw.end());
                         if (!JoinCtrl(ctrlParts, utf8)) continue;
+                        if (utf8.compare(0, 12, "__RD_VACK__:") == 0) {
+                            if (hostMode) m_streamer.Ack(static_cast<uint32_t>(strtoul(utf8.c_str() + 12, nullptr, 10)));
+                            continue;
+                        }
+                        if (utf8 == "__RD_VREF__") {
+                            if (hostMode) m_streamer.Refresh();
+                            continue;
+                        }
                         if (utf8 == "__RD_PRIVACY__:1" || utf8 == "__RD_PRIVACY__:0") {
                             if (hostMode && m_notifyHwnd && IsWindow(m_notifyHwnd)) {
                                 PostMessageW(m_notifyHwnd, WM_PRIVACY_MODE, utf8 == "__RD_PRIVACY__:1" ? 1 : 0, 0);
@@ -2154,28 +2205,26 @@ void ServerClient::WorkerLoop() {
                 hasLastHostCursor = false;
             }
 
-            // Host mode: capture & send screen frames according to selected quality
-            static const ULONG kJpegQuality[4] = { 30, 45, 65, 82 };
-            static const int kMaxWidth[4]      = { 800, 1024, 1280, 0 };
-            static const int kIntervalMs[4]    = { 110, 70, 55, 45 };
-            int ql = (hostQualityLevel >= 0 && hostQualityLevel <= 3) ? hostQualityLevel : 1;
-            // Screen capture + JPEG encoding run in this same thread that relays USB URBs. While a USB device is
-            // tunnelled every capture stalls the URB round trip (observed ~300 ms per control transfer), which makes
-            // timing sensitive tools (Unisoc diag) time out. So throttle the video to ~1 fps during USB sessions.
-            static constexpr long long kUsbFrameIntervalMs = 1000;
-            const long long frameIntervalMs = usbBusy ? (std::max)(static_cast<long long>(kIntervalMs[ql]), kUsbFrameIntervalMs)
-                                                      : static_cast<long long>(kIntervalMs[ql]);
-            if (hostMode && std::chrono::duration_cast<std::chrono::milliseconds>(now - lastFrameSent).count() >= frameIntervalMs) {
-                lastFrameSent = now;
-                std::vector<BYTE> jpeg;
-                if (ScreenCapture::CaptureJpeg(jpeg, kJpegQuality[ql], kMaxWidth[ql])) {
+            // Host mode: send what the capture thread has prepared
+            m_streamer.Configure(hostMode, (hostQualityLevel >= 0 && hostQualityLevel <= 3) ? hostQualityLevel : 1, usbBusy);
+            if (hostMode) {
+                if (hostTargetId != streamPeer || static_cast<bool>(hostUseP2P) != streamP2p) {
+                    streamPeer = hostTargetId;
+                    streamP2p = hostUseP2P;
+                    m_streamer.Refresh();
+                }
+                bool sendFailed = false;
+                for (const auto& packet : m_streamer.Take()) {
                     if (hostUseP2P) {
-                        SendUdpFrame(udpSock, hostPeerAddr, nextFrameId++, jpeg);
+                        SendUdpFrame(udpSock, hostPeerAddr, nextFrameId++, packet);
                     } else {
-                        std::string fmsg = "{\"type\":\"frame\",\"target\":\"" + hostTargetId + "\",\"data\":\"" + Base64Encode(jpeg.data(), jpeg.size()) + "\"}\n";
-                        if (!tls.SendAll(fmsg.c_str(), fmsg.size())) break;
+                        std::string fmsg = "{\"type\":\"frame\",\"target\":\"" + hostTargetId + "\",\"data\":\"" + Base64Encode(packet.data(), packet.size()) + "\"}\n";
+                        if (!tls.SendAll(fmsg.c_str(), fmsg.size())) { sendFailed = true; break; }
                     }
                 }
+                if (sendFailed) break;
+            } else {
+                streamPeer.clear();
             }
 
             // Flush captured Host audio to Viewer (UDP AUDI in P2P or batched TLS in Relay)
