@@ -1197,6 +1197,7 @@ LRESULT MainWindow::WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                     m_lastRefreshAsk = GetTickCount64();
                     m_server.RequestVideoRefresh();
                 }
+                if (applied.codecFailed) m_server.DisableH264();
                 if (!applied.changed) return 0;
                 RecordCanvas(66);
                 CheckFullscreenBarTimeout(h);

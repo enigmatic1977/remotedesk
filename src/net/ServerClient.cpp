@@ -9,6 +9,8 @@
 #include "../core/ConnectionHistory.h"
 #include "../media/ScreenCapture.h"
 #include "../media/FrameCodec.h"
+#include "../media/VideoPacket.h"
+#include "../media/H264Codec.h"
 #include "../input/InputLink.h"
 #include <algorithm>
 #include <chrono>
@@ -904,15 +906,30 @@ std::vector<std::vector<BYTE>> ServerClient::TakeFrames() {
     return out;
 }
 
+void ServerClient::DisableH264() {
+    m_noH264Until.store(GetTickCount64() + 24ull * 3600 * 1000);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_pendingFileCtrl.push_back("__RD_VCAP__:jpeg");
+    SessionLog::Write("video: H.264 gives no picture on this PC, switching to JPEG");
+}
+
 void ServerClient::RequestVideoRefresh() {
     m_videoRefresh.store(true);
 }
 
 void ServerClient::OnFrameReceived(std::vector<BYTE>&& packet) {
-    FrameCodec::PacketHeader h{};
-    if (packet.size() < sizeof(h)) return;
-    memcpy(&h, packet.data(), sizeof(h));
-    if (h.rects) m_videoAck.store(h.seq);
+    if (packet.size() >= sizeof(VideoHeader) && memcmp(packet.data(), "RDV1", 4) == 0) {
+        VideoHeader vh;
+        memcpy(&vh, packet.data(), sizeof(vh));
+        if (packet.size() > sizeof(vh)) m_videoAck.store(vh.seq);
+        m_videoIsJpeg.store(false);
+    } else {
+        FrameCodec::PacketHeader h{};
+        if (packet.size() < sizeof(h)) return;
+        memcpy(&h, packet.data(), sizeof(h));
+        if (h.rects) m_videoAck.store(h.seq);
+        m_videoIsJpeg.store(true);
+    }
     {
         std::lock_guard<std::mutex> lock(m_frameMutex);
         if (m_frameQueue.size() >= 256) {   // the window is not keeping up
@@ -1112,6 +1129,8 @@ void ServerClient::WorkerLoop() {
         std::string streamPeer;
         bool streamP2p = false;
         bool udpBuffered = false;
+        ULONGLONG capSent = 0, lossSince = 0;
+        int losses = 0;
         InputLink::Sender inputSender(static_cast<uint32_t>(GetTickCount64()) | 1u);
         InputLink::Receiver inputReceiver;
         ULONGLONG lastInputSend = 0;
@@ -1253,6 +1272,23 @@ void ServerClient::WorkerLoop() {
                 } else if (ack) {
                     std::lock_guard<std::mutex> lock(m_mutex);
                     m_pendingFileCtrl.push_back("__RD_VACK__:" + std::to_string(ack));
+                }
+                // Ask for H.264 while JPEG arrives. Repeated refreshes on UDP mean packet loss that
+                // large video frames do not survive: fall back to JPEG tiles for a minute.
+                const ULONGLONG tick = GetTickCount64();
+                if (refresh && !m_videoIsJpeg.load() && m_sessionState.load() == SessionState::ConnectedP2P) {
+                    if (tick - lossSince > 10000) { lossSince = tick; losses = 0; }
+                    if (++losses >= 5) {
+                        losses = 0;
+                        m_noH264Until.store(tick + 60000);
+                        std::lock_guard<std::mutex> lock(m_mutex);
+                        m_pendingFileCtrl.push_back("__RD_VCAP__:jpeg");
+                    }
+                }
+                if (m_videoIsJpeg.load() && tick >= m_noH264Until.load() && tick - capSent > 3000 && H264Decoder::Available()) {
+                    capSent = tick;
+                    std::lock_guard<std::mutex> lock(m_mutex);
+                    m_pendingFileCtrl.push_back("__RD_VCAP__:h264");
                 }
                 if (refresh) {
                     std::lock_guard<std::mutex> lock(m_mutex);
@@ -1721,6 +1757,10 @@ void ServerClient::WorkerLoop() {
                         if (!JoinCtrl(ctrlParts, utf8)) continue;
                         if (utf8.compare(0, 12, "__RD_VACK__:") == 0) {
                             if (hostMode) m_streamer.Ack(static_cast<uint32_t>(strtoul(utf8.c_str() + 12, nullptr, 10)));
+                            continue;
+                        }
+                        if (utf8.compare(0, 12, "__RD_VCAP__:") == 0) {
+                            if (hostMode) m_streamer.SetH264(utf8.compare(12, std::string::npos, "h264") == 0);
                             continue;
                         }
                         if (utf8 == "__RD_VREF__") {
@@ -2236,6 +2276,7 @@ void ServerClient::WorkerLoop() {
                 if (hostTargetId != streamPeer || static_cast<bool>(hostUseP2P) != streamP2p) {
                     streamPeer = hostTargetId;
                     streamP2p = hostUseP2P;
+                    m_streamer.SetH264(false);      // until this viewer asks for it
                     m_streamer.Refresh();
                 }
                 bool sendFailed = false;

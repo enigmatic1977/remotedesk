@@ -1,5 +1,6 @@
 #include "SessionView.h"
 #include "../media/FrameCodec.h"
+#include "../media/VideoPacket.h"
 #include "../core/Theme.h"
 #include "../core/Localization.h"
 #include "../media/ScreenCapture.h"
@@ -11,6 +12,8 @@ SessionView::~SessionView() {
 }
 
 void SessionView::ClearFrame() {
+    m_waitKey = true;
+    m_decoder.Close();
     m_lastSeq = 0;
     if (m_cachedBmp) {
         DeleteObject(m_cachedBmp);
@@ -47,7 +50,35 @@ SessionView::FrameResult SessionView::ApplyFrames(const std::vector<std::vector<
     HDC screen = GetDC(nullptr);
     HDC canvas = CreateCompatibleDC(screen);
     HDC part = CreateCompatibleDC(screen);
-    for (const auto& packet : packets) {
+    bool picture = false;
+    size_t newest = 0;      // last video packet of the batch that carries a picture
+    for (size_t i = 0; i < packets.size(); ++i) {
+        if (packets[i].size() > sizeof(VideoHeader) && memcmp(packets[i].data(), "RDV1", 4) == 0) newest = i;
+    }
+    for (size_t index = 0; index < packets.size(); ++index) {
+        const auto& packet = packets[index];
+        VideoHeader vh{};
+        if (packet.size() >= sizeof(vh) && memcmp(packet.data(), "RDV1", 4) == 0) {
+            memcpy(&vh, packet.data(), sizeof(vh));
+            if (m_lastSeq && vh.seq <= m_lastSeq && m_lastSeq - vh.seq < 1000) continue;
+            const bool gap = !m_lastSeq || vh.seq != m_lastSeq + 1;
+            m_lastSeq = vh.seq;
+            const size_t size = packet.size() - sizeof(vh);
+            if (gap && !(vh.flags & kVideoKey)) m_waitKey = true;
+            if (vh.flags & kVideoKey) m_waitKey = false;
+            if (m_waitKey) { result.needRefresh = true; continue; }
+            if (!size) continue;
+            if (++m_noPicture > 90) { result.codecFailed = true; m_noPicture = 0; }
+            // decode every frame, convert only the newest one of this batch
+            if (m_decoder.Decode(packet.data() + sizeof(vh), size, vh.width, vh.height, index == newest) && index == newest) {
+                picture = true;
+                m_noPicture = 0;
+                m_pictureW = vh.width;
+                m_pictureH = vh.height;
+            }
+            continue;
+        }
+        m_waitKey = true;
         FrameCodec::PacketHeader h{};
         if (packet.size() < sizeof(h)) continue;
         memcpy(&h, packet.data(), sizeof(h));
@@ -80,6 +111,20 @@ SessionView::FrameResult SessionView::ApplyFrames(const std::vector<std::vector<
             result.changed = true;
         });
         SelectObject(canvas, old);
+    }
+    if (picture && m_decoder.Picture()) {
+        BITMAPINFO bmi{};
+        bmi.bmiHeader = { sizeof(BITMAPINFOHEADER), m_pictureW, -m_pictureH, 1, 32, BI_RGB, 0, 0, 0, 0, 0 };
+        if (!m_cachedBmp || m_cachedW != m_pictureW || m_cachedH != m_pictureH) {
+            if (m_cachedBmp) DeleteObject(m_cachedBmp);
+            m_cachedBmp = CreateCompatibleBitmap(screen, m_pictureW, m_pictureH);
+            m_cachedW = m_pictureW;
+            m_cachedH = m_pictureH;
+        }
+        if (m_cachedBmp) {
+            SetDIBits(screen, m_cachedBmp, 0, m_pictureH, m_decoder.Picture(), &bmi, DIB_RGB_COLORS);
+            result.changed = true;
+        }
     }
     DeleteDC(part);
     DeleteDC(canvas);

@@ -17,11 +17,13 @@ public:
     void Configure(bool active, int quality, bool usbBusy);
     void Refresh();                 // new session, or the viewer lost something
     void Ack(uint32_t seq);
+    void SetH264(bool enable);      // the viewer says what it can decode
     std::vector<std::vector<BYTE>> Take();
 
 private:
     void Run();
-    static constexpr size_t kWindow = 3;
+    bool m_wantH264 = false;
+    ULONGLONG m_congested = 0;
     std::thread m_thread;
     std::mutex m_mutex;
     std::atomic<bool> m_running{ false };

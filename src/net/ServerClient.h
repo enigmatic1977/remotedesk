@@ -104,6 +104,7 @@ public:
     std::wstring PeerName() const;
     std::vector<std::vector<BYTE>> TakeFrames();
     void RequestVideoRefresh();
+    void DisableH264();     // this PC cannot show the video stream: ask for JPEG
     bool IsRecordingVideo() const { return m_recorder.IsRecording(); }
     void RecordVideoFrame(const std::vector<BYTE>& jpeg) { m_recorder.PushVideoFrame(jpeg.data(), jpeg.size()); }
     std::string TakeIncomingFromRaw();
@@ -182,6 +183,8 @@ private:
     std::vector<std::vector<BYTE>> m_frameQueue;    // guarded by m_frameMutex
     std::atomic<uint32_t> m_videoAck{ 0 };          // highest received sequence still to be acknowledged
     std::atomic<bool> m_videoRefresh{ false };
+    std::atomic<bool> m_videoIsJpeg{ false };       // viewer: the host still sends JPEG
+    std::atomic<ULONGLONG> m_noH264Until{ 0 };      // viewer: too much loss for H.264
     VideoStreamer m_streamer;
     std::thread m_thread;
 };
