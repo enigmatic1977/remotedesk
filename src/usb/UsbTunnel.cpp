@@ -240,7 +240,10 @@ UsbTunnelError UsbViewerBridge::AttachDevice(const UsbDeviceInfo& dev, SendUrbFn
     portObj->instanceId = dev.instanceId;
     portObj->tag = UsbTunnelUtil::TagFor(dev.instanceId);
     portObj->hUde = hUde;
-    portObj->earlyAck = dev.vid == 0x1782;
+    // Serial boot / diagnostic ports whose tools use short write timeouts
+    portObj->earlyAck = dev.vid == 0x1782 ||                                      // Spreadtrum / Unisoc
+                        (dev.vid == 0x0E8D && (dev.pid == 0x0003 || dev.pid == 0x2000)) ||   // MediaTek BROM / preloader
+                        (dev.vid == 0x05C6 && dev.pid == 0x9008);                 // Qualcomm EDL
     portObj->listenSock.store(ls);
     portObj->running.store(true);
 
@@ -1200,7 +1203,7 @@ void UsbHostBridge::HandleCmdSubmit(ExportedDevice* devObj, const UsbIpProto::Us
     uint32_t key = (ep == 0) ? 0u : (ep | (dir == 1 ? 0x100u : 0u));
     uint32_t seq = ntohl(hdr.base.seqnum);
 
-    if (ep != 0 && devObj->submitTrace.fetch_add(1) < 400) {
+    if (ep != 0 && devObj->submitTrace.fetch_add(1) < 20) {
         UsbLog("Host SUBMIT seq=%u ep%u %s xfer=%d out=%zu", seq, (unsigned)ep, dir == 1 ? "IN" : "OUT",
                (int)ntohl(static_cast<uint32_t>(hdr.u.cmd_submit.transfer_buffer_length)), outLen);
     }
@@ -1425,7 +1428,8 @@ void UsbHostBridge::ExecuteUrb(ExportedDevice* devObj, const std::shared_ptr<Urb
         return;
     }
 
-    if (devObj->traceCount.fetch_add(1) < 400) {
+    // every line costs a disk write and a relay message on both PCs: keep the data path quiet
+    if ((status != 0 || devObj->traceCount.load() < 40) && devObj->traceCount.fetch_add(1) < 400) {
         const char* tag = ctx->unlinked.load() ? " [unlinked]" : "";
         if (ep == 0) {
             UsbLog("Host URB ep0 %02x %02x %04x %04x xfer=%d -> status=%d actual=%d%s",
