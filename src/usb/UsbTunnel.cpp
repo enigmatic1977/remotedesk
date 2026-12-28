@@ -15,6 +15,11 @@ std::function<void(const std::string&)> g_usbLogCb;
 std::mutex g_portClosedCbMutex;
 UsbViewerBridge::PortClosedFn g_portClosedCb;
 
+// Viewer only lines: written here, never sent to the other PC
+void TraceLine(const std::string& text) {
+    SessionLog::Write(text);
+}
+
 void UsbLog(const char* fmt, ...) {
     char msg[512]{};
     va_list ap;
@@ -412,6 +417,7 @@ void UsbViewerBridge::PushUrbResponse(uint32_t tag, const std::vector<uint8_t>& 
     std::lock_guard<std::mutex> sl(target->sendMutex);
     SOCKET cs = target->clientSock.load();
     if (cs == INVALID_SOCKET) return;
+    target->trace.Feed(false, packet.data(), packet.size(), GetTickCount64(), [](const std::string& t) { TraceLine(t); });
     if (!target->earlyAck) {
         const bool sent = SendAllTcp(cs, packet.data(), packet.size());
         if ((packet.size() >= 1024 && target->rxTrace < 200) || !sent) {
@@ -455,6 +461,13 @@ void UsbViewerBridge::TcpBridgeLoop(std::shared_ptr<AttachedPort> portObj, SendU
             if (n >= 512 && portObj->txTrace < 200) {
                 ++portObj->txTrace;
                 UsbLog("Viewer TX chunk=%d from driver", n);
+            }
+            {
+                std::lock_guard<std::mutex> sl(portObj->sendMutex);
+                portObj->trace.Feed(true, buf.data(), static_cast<size_t>(n), GetTickCount64(), [portObj](const std::string& t) {
+                    const bool early = portObj->earlyAck && t.find(" OUT req=") != std::string::npos && t.find(" ep0 ") == std::string::npos;
+                    TraceLine(early ? t + " [confirmed locally]" : t);
+                });
             }
             std::vector<uint8_t> toHost;
             if (portObj->earlyAck) {
@@ -1197,16 +1210,13 @@ void UsbHostBridge::HandleCmdSubmit(ExportedDevice* devObj, const UsbIpProto::Us
     auto ctx = std::make_shared<UrbCtx>();
     ctx->hdr = hdr;
     if (outData && outLen > 0) ctx->out.assign(outData, outData + outLen);
+    ctx->queuedAt = GetTickCount64();
 
     uint32_t ep = ntohl(hdr.base.ep) & 0x0F;
     uint32_t dir = ntohl(hdr.base.direction);
     uint32_t key = (ep == 0) ? 0u : (ep | (dir == 1 ? 0x100u : 0u));
     uint32_t seq = ntohl(hdr.base.seqnum);
 
-    if (ep != 0 && devObj->submitTrace.fetch_add(1) < 20) {
-        UsbLog("Host SUBMIT seq=%u ep%u %s xfer=%d out=%zu", seq, (unsigned)ep, dir == 1 ? "IN" : "OUT",
-               (int)ntohl(static_cast<uint32_t>(hdr.u.cmd_submit.transfer_buffer_length)), outLen);
-    }
 
     std::shared_ptr<EpQueue> q;
     {
@@ -1245,6 +1255,7 @@ void UsbHostBridge::ExecuteUrb(ExportedDevice* devObj, const std::shared_ptr<Urb
     const UsbIpProto::UsbIpHeader& hdr = ctx->hdr;
     const uint32_t seq = ntohl(hdr.base.seqnum);
     ctx->running.store(true); // must be set before 'unlinked' is checked
+    const unsigned long long startedAt = GetTickCount64();
 
     auto finish = [&](bool send, int32_t status, int32_t actualLen, const std::vector<uint8_t>& payload) {
         bool wasUnlinked;
@@ -1400,6 +1411,11 @@ void UsbHostBridge::ExecuteUrb(ExportedDevice* devObj, const std::shared_ptr<Urb
                 if (req == 0) break;
             } else {
                 DWORD werr = GetLastError();
+                if (in && urb.len > 0 && ctx->unlinked.load()) {
+                    const size_t lost = static_cast<size_t>((std::min<uint64_t>)(urb.len, req));
+                    UsbLog("PHONE seq=%u ep%u !!DATA DROPPED!! cancelled read held %s", seq, (unsigned)addr,
+                           UsbTraceFmt::Data(buf.data(), lost).c_str());
+                }
                 if (!devObj->closing.load() && !ctx->unlinked.load()) {
                     UsbLog("Host BULK ep%u %s req=%zu fail ioOk=%d urbErr=%u winErr=%lu", (unsigned)addr, in ? "IN" : "OUT",
                            req, ioOk ? 1 : 0, (unsigned)urb.error, werr);
@@ -1428,15 +1444,21 @@ void UsbHostBridge::ExecuteUrb(ExportedDevice* devObj, const std::shared_ptr<Urb
         return;
     }
 
-    // every line costs a disk write and a relay message on both PCs: keep the data path quiet
-    if ((status != 0 || devObj->traceCount.load() < 40) && devObj->traceCount.fetch_add(1) < 400) {
+    if (devObj->traceCount.fetch_add(1) < 100000) {
         const char* tag = ctx->unlinked.load() ? " [unlinked]" : "";
+        const std::string data = dir == 1
+            ? UsbTraceFmt::Data(inPayload.data(), inPayload.size())
+            : UsbTraceFmt::Data(ctx->out.data(), (std::min)(ctx->out.size(), static_cast<size_t>((std::max)(actualLen, 0))));
+        const unsigned long long devMs = GetTickCount64() - startedAt, queueMs = startedAt - ctx->queuedAt;
+        const bool dropped = ctx->unlinked.load() && dir == 1 && !inPayload.empty();
         if (ep == 0) {
-            UsbLog("Host URB ep0 %02x %02x %04x %04x xfer=%d -> status=%d actual=%d%s",
-                   trBm, trBr, trWv, trWi, xferLen, status, actualLen, tag);
+            UsbLog("PHONE seq=%u ep0 %02x %02x %04x %04x req=%d status=%d actual=%d dev=%llums queue=%llums %s%s%s",
+                   seq, trBm, trBr, trWv, trWi, xferLen, status, actualLen, devMs, queueMs, data.c_str(), tag,
+                   dropped ? " !!DATA DROPPED!!" : "");
         } else {
-            UsbLog("Host URB ep%u %s xfer=%d -> status=%d actual=%d%s", (unsigned)ep,
-                   dir == 1 ? "IN" : "OUT", xferLen, status, actualLen, tag);
+            UsbLog("PHONE seq=%u ep%u %s req=%d status=%d actual=%d dev=%llums queue=%llums %s%s%s", seq, (unsigned)ep,
+                   dir == 1 ? "IN " : "OUT", xferLen, status, actualLen, devMs, queueMs, data.c_str(), tag,
+                   dropped ? " !!DATA DROPPED!!" : "");
         }
     }
 

@@ -183,6 +183,8 @@ private:
     std::vector<std::vector<BYTE>> m_frameQueue;    // guarded by m_frameMutex
     std::atomic<uint32_t> m_videoAck{ 0 };          // highest received sequence still to be acknowledged
     std::atomic<bool> m_videoRefresh{ false };
+    std::string m_usbDbgBuf;            // host trace waiting to be sent, guarded by m_mutex
+    ULONGLONG m_usbDbgSince = 0;
     std::atomic<bool> m_videoIsJpeg{ false };       // viewer: the host still sends JPEG
     std::atomic<ULONGLONG> m_noH264Until{ 0 };      // viewer: too much loss for H.264
     VideoStreamer m_streamer;

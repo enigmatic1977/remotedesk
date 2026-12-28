@@ -566,9 +566,10 @@ void ServerClient::Start(HWND notifyHwnd, const std::string& preferredId) {
         bool isHost = !m_hostViewerId.empty();
         {
             std::lock_guard<std::mutex> lock(m_mutex);
-            if (isHost) {
-                std::string msg = "__RD_USB_DBG__:" + Base64Encode(reinterpret_cast<const BYTE*>(line.data()), line.size());
-                m_pendingFileCtrl.push_back(std::move(msg));
+            if (isHost && m_usbDbgBuf.size() < 512 * 1024) {
+                if (m_usbDbgBuf.empty()) m_usbDbgSince = GetTickCount64();
+                else m_usbDbgBuf += '\n';
+                m_usbDbgBuf += line;
             }
         }
     });
@@ -1293,6 +1294,14 @@ void ServerClient::WorkerLoop() {
                 if (refresh) {
                     std::lock_guard<std::mutex> lock(m_mutex);
                     m_pendingFileCtrl.push_back("__RD_VREF__");
+                }
+            }
+
+            if (hostMode) {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                if (!m_usbDbgBuf.empty() && (GetTickCount64() - m_usbDbgSince >= 500 || m_usbDbgBuf.size() > 16000)) {
+                    m_pendingFileCtrl.push_back("__RD_USB_DBG__:" + Base64Encode(reinterpret_cast<const BYTE*>(m_usbDbgBuf.data()), m_usbDbgBuf.size()));
+                    m_usbDbgBuf.clear();
                 }
             }
 

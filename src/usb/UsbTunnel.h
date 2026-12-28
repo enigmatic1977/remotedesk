@@ -25,6 +25,7 @@
 #include "UsbEnumerator.h"
 #include "UsbIpProtocol.h"
 #include "UsbEarlyAck.h"
+#include "UsbTrace.h"
 
 enum class UsbTunnelError {
     Ok = 0,
@@ -82,6 +83,7 @@ private:
         std::mutex sendMutex;
         int rxTrace = 0;            // guarded by sendMutex
         int txTrace = 0;            // bridge thread only
+        UsbTrace trace;             // guarded by sendMutex
         bool earlyAck = false;      // Spreadtrum/Unisoc only
         UsbEarlyAck ack;            // guarded by sendMutex
         std::atomic<bool> running{ false };
@@ -130,6 +132,7 @@ private:
         std::atomic<bool> unlinked{ false };
         std::atomic<bool> running{ false };   // the worker has picked it up
         std::atomic<OVERLAPPED*> curOv{ nullptr };
+        unsigned long long queuedAt = 0;
     };
 
     // URBs of one endpoint/direction are executed strictly in order by one worker.

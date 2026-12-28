@@ -1,7 +1,10 @@
 #include "SessionLog.h"
 #include <windows.h>
+#include <condition_variable>
 #include <cstdio>
+#include <deque>
 #include <mutex>
+#include <thread>
 
 namespace {
 std::mutex g_mutex;
@@ -27,11 +30,53 @@ std::wstring PathForToday() {
     return path + L"_" + date + L".log";
 }
 
+// Disk access happens on this thread only; callers just queue the line
+struct Writer {
+    std::mutex m;
+    std::condition_variable cv;
+    std::deque<std::pair<std::wstring, std::string>> q;
+    bool stop = false;
+    std::thread th{ [this] { Run(); } };
+
+    void Run() {
+        std::unique_lock<std::mutex> lock(m);
+        for (;;) {
+            cv.wait(lock, [this] { return stop || !q.empty(); });
+            if (q.empty() && stop) return;
+            std::deque<std::pair<std::wstring, std::string>> batch;
+            batch.swap(q);
+            lock.unlock();
+            FILE* f = nullptr;
+            std::wstring open;
+            for (const auto& item : batch) {
+                if (item.first != open) {
+                    if (f) fclose(f);
+                    open = item.first;
+                    f = _wfopen(open.c_str(), L"a");
+                }
+                if (f) fprintf(f, "%s\n", item.second.c_str());
+            }
+            if (f) fclose(f);
+            lock.lock();
+        }
+    }
+    void Add(std::wstring path, const std::string& line) {
+        {
+            std::lock_guard<std::mutex> lock(m);
+            if (q.size() < 200000) q.emplace_back(std::move(path), line);
+        }
+        cv.notify_one();
+    }
+    ~Writer() {
+        { std::lock_guard<std::mutex> lock(m); stop = true; }
+        cv.notify_one();
+        if (th.joinable()) th.join();
+    }
+};
+
 void AppendLocked(const std::string& line) {
-    FILE* f = _wfopen(PathForToday().c_str(), L"a");
-    if (!f) return;
-    fprintf(f, "%s\n", line.c_str());
-    fclose(f);
+    static Writer writer;
+    writer.Add(PathForToday(), line);
 }
 
 std::string Stamp() {
